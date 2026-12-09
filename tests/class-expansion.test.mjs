@@ -37,11 +37,17 @@ const walk = (node, visit) => {
 const findDeclaration = (tree, name) => { let found; walk(tree, node => { if (node.type === 'VariableDeclarator' && node.id.name === name) found = node.init; }); assert.ok(found, name); return found; };
 const evaluate = (source, node, context) => vm.runInNewContext(`(${source.slice(...node.range)})`, context);
 const plain = value => JSON.parse(JSON.stringify(value));
+const configureClassSelection = context => {
+  for (const name of ['isPunctualClass', 'hasActiveClassStudents', 'isEligibleClassChangeTarget']) {
+    context[name] = evaluate(studentSource, findDeclaration(studentAst, name), context);
+  }
+  return context;
+};
 
 test('el selector real usa la oferta web para ampliar y conserva los destinos de recuperación y cambio', () => {
   const start = studentSource.indexOf('    let availableClasses = [];', studentSource.indexOf('  const renderGestionModal'));
   const end = studentSource.indexOf('    const isMaintenanceChoiceInvalid', start);
-  const select = context => vm.runInNewContext(`(() => {${studentSource.slice(start, end)}; return availableClasses;})()`, context);
+  const select = context => vm.runInNewContext(`(() => {${studentSource.slice(start, end)}; return availableClasses;})()`, configureClassSelection(context));
   const active = { ...futureClass, id: 'active', activeStudentCount: 2, startDate: '' };
   const classes = [futureClass, active, { ...futureClass, id: 'formation', autoAdvanceStartDate: true }, { ...futureClass, id: 'hidden', isWebVisible: false }, { ...futureClass, id: 'full', committedSeatCount: 4 }, { ...active, id: 'own' }].map(row => ({ ...row, refPath: `classes/${row.id}` }));
   for (const type of ['ampliar_clases', 'recuperacion', 'cambio_horario']) {
@@ -169,7 +175,7 @@ test('ampliar, cambiar horario y canjear tickets ordenan lunes a domingo y por h
     const context = { ...expansion, allClasses: classes, targetInstrument: 'Guitarra', gestionModal: { type }, isClassSearch: true, resolvedSourceClass: {}, isTicketRedemption: type === 'recuperacion', isAmpliarClases: type === 'ampliar_clases', todayStr: today,
       publicExpansion: { payload: { classes: classes.map(publicRow) } }, expansionOwnedClasses: [],
       getCommittedSeatCountForClass: () => 0, getRecoveryDatesForClass: () => ['2026-11-17'], selectedRecoveryTicket: {}, fixedSeatClasses: [], getClassRefPath: row => row.refPath, myClasses: [], getClassDocumentId: clase => clase.id };
-    const result = vm.runInNewContext(`(() => {${studentSource.slice(start, end)}; return availableClasses;})()`, context);
+    const result = vm.runInNewContext(`(() => {${studentSource.slice(start, end)}; return availableClasses;})()`, configureClassSelection(context));
     assert.deepEqual(plain(result.map(row => row.id)), ['c5', 'c3', 'c2', 'c1', 'c4', 'c0'], type);
   }
 });

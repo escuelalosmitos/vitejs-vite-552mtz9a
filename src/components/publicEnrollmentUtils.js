@@ -4,9 +4,21 @@ export const publicFormToday = () => {
   const today = new Date();
   return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 };
-export const getPublicFormStartDate = (startDate, dayNum, autoAdvanceStartDate, todayStr = publicFormToday()) => {
+export const skipClosedPublicStartDates = (startDate, closedDates = []) => {
+  const closed = new Set(Array.isArray(closedDates) ? closedDates : []);
+  let date = startDate;
+  while (closed.has(date) && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const next = new Date(`${date}T12:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 7);
+    date = next.toISOString().slice(0, 10);
+  }
+  return date;
+};
+export const getPublicFormStartDate = (startDate, dayNum, autoAdvanceStartDate, todayStr = publicFormToday(), closedDates = []) => {
   const clean = /^\d{4}-\d{2}-\d{2}$/.test(String(startDate || '')) ? String(startDate) : '';
-  if (!clean || autoAdvanceStartDate !== true) return clean || null;
+  if (!clean) return null;
+  if (clean >= todayStr) return skipClosedPublicStartDates(clean, closedDates);
+  if (autoAdvanceStartDate !== true) return clean;
   const target = Number(dayNum);
   if (!Number.isInteger(target) || target < 0 || target > 6 || clean >= todayStr) return clean;
   const [year, month, day] = clean.split('-').map(Number);
@@ -18,7 +30,7 @@ export const getPublicFormStartDate = (startDate, dayNum, autoAdvanceStartDate, 
     result = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
     safety++;
   }
-  return result || clean;
+  return skipClosedPublicStartDates(result, closedDates);
 };
 export const getPublicEnrollmentClasses = (payload, today = publicFormToday()) => (Array.isArray(payload?.classes) ? payload.classes : []).map((item, index) => {
   const dayNum = Number(item.dayNum), autoAdvanceStartDate = item.autoAdvanceStartDate === true;
@@ -28,7 +40,7 @@ export const getPublicEnrollmentClasses = (payload, today = publicFormToday()) =
     horario: String(item.horario || '').trim(), dayNum, timeStr: String(item.timeStr || '').trim(),
     maxCap: Number(item.maxCap) || 0, plazas: Number(item.plazas) || 0,
     url: String(item.url || '').trim(), precio: String(item.precio || '').trim(), detalles: String(item.detalles || '').trim(),
-    inicio: getPublicFormStartDate(item.inicio, dayNum, autoAdvanceStartDate, today), autoAdvanceStartDate,
+    inicio: getPublicFormStartDate(item.inicio, dayNum, autoAdvanceStartDate, today, item.closedStartDates), autoAdvanceStartDate,
     allowPrivateOpening: item.allowPrivateOpening === true,
     privateOpeningUrl: String(item.privateOpeningUrl || '').trim(),
     privateOpeningPrice: String(item.privateOpeningPrice || '120 €/mes').trim(),

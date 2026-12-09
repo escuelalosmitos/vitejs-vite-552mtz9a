@@ -8,6 +8,7 @@ import * as runtime from 'react/jsx-runtime';
 import * as promotionHelpers from '../src/components/enrollmentPromotions.js';
 import { createEnrollmentPromotions, enrollmentPromotions as promo, blackFriday2026Draft } from '../src/components/enrollmentPromotions.js';
 import { buildPublicClassSelectionId, isPublicExpansionSeat } from '../src/components/classExpansionUtils.js';
+import { getPublicFormStartDate } from '../src/components/publicEnrollmentUtils.js';
 
 const campaign = () => ({ ...blackFriday2026Draft(), status: 'enabled' });
 const turn = { selectionId: 'public-guitar-1', escuela: 'Reus', instrumento: 'Guitarra', horario: 'Lunes a las 19:00h', dayNum: 1, timeStr: '19:00', maxCap: 4, plazas: 2, precio: '60 €/mes', url: 'https://example.com/normal', allowPrivateOpening: true, privateOpeningUrl: 'https://example.com/particular', privateOpeningPrice: '120 €/mes', privateOpeningThreshold: 2 };
@@ -91,7 +92,7 @@ test('el resumen cabe en 1.000 caracteres incluidos los saltos de Windows y no c
   assert.ok(promo.summary(turn, 'Guitarra', 'group', promo.quote([{ ...long, summaryTerms: 'Cobro en diciembre. Permanencia hasta marzo.' }], turn, 'Guitarra', 'group', inCampaign)).length > 0);
 });
 
-function makeForm() {
+function makeForm(search = '') {
   const elements = new Map(), intervals = [], timeouts = [], storage = new Map(), copied = [];
   let snapshotHandler, now = inCampaign;
   class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
@@ -107,7 +108,8 @@ function makeForm() {
   }
   const element = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
   const document = { getElementById: element, createElement: () => new Element(), addEventListener() {}, hidden: false };
-  const context = { Date: Clock, Intl, URL, document, console, Event: class Event { constructor(type) { this.type = type; } },
+  const site = new URL(`https://example.test/inscripcion/${search}`);
+  const context = { Date: Clock, Intl, URL, URLSearchParams, location: site, document, console, Event: class Event { constructor(type) { this.type = type; } },
     navigator: { clipboard: { writeText: async value => copied.push(value) } }, window: { location: { href: '' } }, alert: text => { context.lastAlert = text; },
     localStorage: { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     setTimeout: fn => timeouts.push(fn), setInterval: fn => intervals.push(fn), initializeApp: () => ({}), getFirestore: () => ({}), doc: (_db, ...parts) => { assert.deepEqual(parts, ['publicData', 'classAvailability']); return {}; },
@@ -119,6 +121,26 @@ function makeForm() {
   const select = (instrument = 'Ukelele') => { change('escuela', 'Reus'); change('instrumento', instrument); change('horario', turn.selectionId); };
   return { emit, select, element, change, copied, context, tick: value => { now = value; intervals.forEach(fn => fn()); } };
 }
+
+test('el botón de compartir restaura sede, alias del instrumento y turno sin abrir la reserva', async () => {
+  const first = makeForm();
+  first.emit();
+  first.select('Bajo');
+  await first.element('share-selection').dispatchEvent({ type: 'click' });
+  const link = new URL(first.copied[0]);
+  const second = makeForm(link.search);
+  second.emit();
+  assert.equal(second.element('escuela').value, 'Reus');
+  assert.equal(second.element('instrumento').value, 'Bajo');
+  assert.equal(second.element('horario').value, turn.selectionId);
+  assert.equal(second.element('campaign-accept').checked, false);
+  assert.equal(second.context.window.location.href, '');
+
+  const full = makeForm(link.search);
+  full.emit([], []);
+  assert.equal(full.element('horario').value, '');
+  assert.match(full.element('shared-selection-status').textContent, /ya no está disponible/);
+});
 
 test('el formulario real exige revisar la oferta, copia un resumen completo y dirige al enlace común sin cobrar ni reservar', async () => {
   const form = makeForm(); form.emit(); form.select();
@@ -297,13 +319,18 @@ test('el publicador real incluye la campaña en su firma y conserva plazas, enla
   const baseClass = { id: 'same-id', refPath: 'artifacts/demo/users/teacher/recurringClasses/same-id', isWebVisible: true, subject: 'Guitarra', sede: 'Reus', capacity: 4, dayOfWeek: 1, time: '19:00', price: '60 €/mes', tadosiUrl: turn.url, students: [{ id: 's' }], notes: 'nota privada', teacherEmail: 'private@example.com' };
   const context = { students: [{ id: 's', name: 'Nombre privado', email: 'private@example.com', globalStatus: 'activo' }], recurringClassesOnly: [baseClass], settings: { enrollmentPromotions: [campaign()], secretSetting: 'no publicar' }, todayStr: '2026-11-24', enrollmentPromotions: promo,
     isPunctualClass: () => false, buildPublicClassSelectionId, isPublicExpansionSeat, getFormationMinimumStudentCount: () => 2, normalizeGestionDateString: value => value, getDayName: () => 'Lunes', buildPublicAvailabilitySignature: JSON.stringify,
-    centers: [], isCenterOpenForEnrollment: () => true, getClassCenterName: clase => clase.sede };
+    centers: [], findCenterByValue: () => ({ holidays: ['2027-01-11'] }), isCenterOpenForEnrollment: () => true,
+    getClassCenterName: clase => clase.sede, getPublicFormStartDate, getDateDayIndex: date => new Date(`${date}T12:00Z`).getUTCDay() };
   const run = () => JSON.parse(JSON.stringify(vm.runInNewContext(`(${admin.slice(...callback.range)})()`, context)));
   const first = run(); assert.equal(first.classes[0].plazas, 3); assert.equal(first.classes[0].url, turn.url); assert.equal(first.classes[0].precio, '60 €/mes');
   assert.equal(first.campaigns[0].commonUrl, campaign().commonUrl); assert.equal(JSON.stringify(first).includes('private@example.com'), false); assert.equal(JSON.stringify(first).includes('Nombre privado'), false); assert.equal(JSON.stringify(first).includes('nota privada'), false);
   baseClass.students.push({ id: 'recovery', isRecovery: true }); assert.equal(run().classes[0].plazas, 3);
   context.settings.enrollmentPromotions = [{ ...campaign(), conditions: 'Condiciones revisadas' }]; const changed = run(); assert.notEqual(first.signature, changed.signature); assert.deepEqual(first.classes, changed.classes);
   context.settings.enrollmentPromotions = [{ ...campaign(), status: 'paused' }]; assert.deepEqual(run().campaigns, []);
+  baseClass.startDate = '2027-01-04';
+  context.settings.festivos = ['2027-01-04', '2027-01-05'];
+  assert.equal(run().classes[0].inicio, '2027-01-18');
+  assert.deepEqual(run().classes[0].closedStartDates, ['2027-01-04', '2027-01-11']);
   context.isCenterOpenForEnrollment = () => false;
   assert.deepEqual(run().classes, []);
 });

@@ -194,6 +194,8 @@ test("selector real de Student: excluye la fecha llena aunque la matrícula siga
     isAmpliarClases: false,
     resolvedSourceClass: null,
     selectedRecoveryTicket: {},
+    isPunctualClass: row => Boolean(row.date) || row.isRecurring === false,
+    hasActiveClassStudents: row => row.activeStudentCount > 0,
     getCommittedSeatCountForClass: () => 3,
     getRecoveryDatesForClass: () =>
       capacity.recoveryDates(clase, today, { availability: full }),

@@ -113,6 +113,7 @@
   <label for="horario">3. Elige horario</label>
   <select id="horario" disabled><option value="">-- Selecciona --</option></select>
   <p id="promotion-empty-turns" class="helper" role="status" style="display:none;">No hay horarios incluidos en esta promoción para tu selección. Desactiva la promoción para consultar todos los turnos disponibles.</p>
+  <p id="shared-selection-status" class="helper" role="status"></p>
 
   <div id="summaryCard" class="summary-card" style="display:none;" aria-live="polite">
     <div class="summary-head">
@@ -121,6 +122,9 @@
     </div>
     <div id="summaryBody" class="summary-body"></div>
     <div id="campaign-price" style="display:none;"></div>
+    <button type="button" id="share-selection" hidden>Compartir este turno</button>
+    <input type="text" id="shared-selection-link" aria-label="Enlace de este turno" readonly style="display:none;">
+    <p id="share-copy-status" class="helper" role="status"></p>
   </div>
 
   <div id="standard-payment-note" class="payment-note" aria-live="polite">
@@ -340,6 +344,7 @@
   let offeredCampaignId = '';
   let promotionOptOut = false;
   let lastPromotionChoicesKey = '';
+  let sharedSelectionResolved = false;
 
   // Utilidades
   function setStatus(text, state='loading'){
@@ -367,13 +372,12 @@
     today.setHours(0,0,0,0);
     return formatLocalDate(today);
   }
-  function getEffectiveStartDate(startDate, dayNum, autoAdvanceStartDate){
+  function getEffectiveStartDate(startDate, dayNum, autoAdvanceStartDate, closedDates = []){
     const cleanStartDate = /^\d{4}-\d{2}-\d{2}$/.test(String(startDate || '')) ? String(startDate) : '';
-    if (!cleanStartDate || autoAdvanceStartDate !== true) return cleanStartDate || null;
-
+    if (!cleanStartDate) return null;
     const targetDay = Number(dayNum);
     const todayStr = getTodayString();
-    if (!Number.isInteger(targetDay) || targetDay < 0 || targetDay > 6 || cleanStartDate >= todayStr) {
+    if (cleanStartDate < todayStr && (autoAdvanceStartDate !== true || !Number.isInteger(targetDay) || targetDay < 0 || targetDay > 6)) {
       return cleanStartDate;
     }
 
@@ -388,7 +392,12 @@
       effectiveDate = formatLocalDate(cursor);
       safetyCounter += 1;
     }
-    return effectiveDate || cleanStartDate;
+    const closed = new Set(Array.isArray(closedDates) ? closedDates : []);
+    while (closed.has(effectiveDate)) {
+      cursor.setDate(cursor.getDate() + 7);
+      effectiveDate = formatLocalDate(cursor);
+    }
+    return effectiveDate;
   }
   function showPaymentNote(mode = 'standard'){
     const fila = datos.find(d => d.selectionId === document.getElementById('horario').value);
@@ -507,7 +516,7 @@
       datos = publicClasses.map((item, index) => {
         const dayNum = Number(item.dayNum);
         const autoAdvanceStartDate = item.autoAdvanceStartDate === true;
-        const inicio = getEffectiveStartDate(item.inicio, dayNum, autoAdvanceStartDate);
+        const inicio = getEffectiveStartDate(item.inicio, dayNum, autoAdvanceStartDate, item.closedStartDates);
         return {
           // El fallback mantiene operativo el formulario durante la transición
           // hasta que AdminPortal vuelva a publicar la proyección con selectionId.
@@ -559,6 +568,25 @@
     }
   }
 
+  function getSharedSelection(){
+    const params = new URLSearchParams(location.search);
+    const escuela = params.get('sede'), instrumento = params.get('instrumento'), selectionId = params.get('turno');
+    return escuela && instrumento && selectionId ? {
+      escuela, instrumento, selectionId, standardRate: params.get('tarifa') === 'habitual'
+    } : null;
+  }
+
+  function buildSharedSelectionUrl(page, { escuela, instrumento, selectionId, standardRate }){
+    const url = new URL(page);
+    url.search = '';
+    url.hash = '';
+    url.searchParams.set('sede', escuela);
+    url.searchParams.set('instrumento', instrumento);
+    url.searchParams.set('turno', selectionId);
+    if (standardRate) url.searchParams.set('tarifa', 'habitual');
+    return url.href;
+  }
+
   function isSharedGuitarTurn(turn){
     return Number(turn.maxCap) === 4 && /^guitarra(?:\s+pequeñ[oa])?$/i.test(String(turn.instrumento || '').trim());
   }
@@ -602,6 +630,9 @@
   }
 
   function initUIFromData(){
+    const shared = availabilityReady && !sharedSelectionResolved ? getSharedSelection() : null;
+    if (availabilityReady) sharedSelectionResolved = true;
+    if (shared?.standardRate) promotionOptOut = true;
     renderCampaignBanner();
     const selectEscuela = document.getElementById("escuela");
     showPaymentNote('standard');
@@ -610,27 +641,32 @@
     escuelas.forEach(e=>{ const o=document.createElement('option'); o.value=e; o.textContent=e; selectEscuela.appendChild(o); });
     rebuildInstrumentos();
 
-    const saved = getSavedSelection();
+    const saved = shared || getSavedSelection();
+    let restored = false;
     if (saved && escuelas.includes(saved.escuela)){
       selectEscuela.value = saved.escuela;
-      selectEscuela.dispatchEvent(new Event('change'));
-      setTimeout(()=>{
-        const instSel=document.getElementById("instrumento");
-        if ([...instSel.options].some(o=>o.value===saved.instrumento)){
-          instSel.value = saved.instrumento; instSel.dispatchEvent(new Event('change'));
-          setTimeout(()=>{
-            const horSel=document.getElementById("horario");
-            const savedOption = [...horSel.options].find(option => (
-              (saved.selectionId && option.value === saved.selectionId) ||
-              (!saved.selectionId && option.dataset.horario === saved.horario)
-            ));
-            if (savedOption){
-              selectedOpeningMode = saved.openingMode === 'private' ? 'private' : 'wait';
-              horSel.value = savedOption.value; horSel.dispatchEvent(new Event('change'));
-            }
-          },0);
+      rebuildInstrumentos();
+      const instSel = document.getElementById('instrumento');
+      if ([...instSel.options].some(option => option.value === saved.instrumento)){
+        instSel.value = saved.instrumento;
+        rebuildHorarios();
+        const horSel = document.getElementById('horario');
+        const savedOption = [...horSel.options].find(option => option.value && (
+          saved.selectionId ? option.value === saved.selectionId : option.dataset.horario === saved.horario
+        ));
+        if (savedOption){
+          selectedOpeningMode = saved.openingMode === 'private' ? 'private' : 'wait';
+          horSel.value = savedOption.value;
+          renderSelectedClass(datos.find(row => row.selectionId === savedOption.value));
+          restored = true;
         }
-      },0);
+      }
+    }
+    if (shared && !restored){
+      const outsidePromotion = horariosDisponibles(shared.escuela, shared.instrumento).some(row => row.selectionId === shared.selectionId);
+      document.getElementById('shared-selection-status').textContent = outsidePromotion
+        ? 'Este turno está disponible con la tarifa habitual. Desactiva la promoción para verlo.'
+        : 'El turno de este enlace ya no está disponible. Puedes elegir otro horario.';
     }
   }
 
@@ -708,11 +744,13 @@
   }
 
   document.getElementById("escuela").addEventListener("change", e => {
+    document.getElementById('shared-selection-status').textContent = '';
     rebuildInstrumentos();
     localStorage.setItem(LS_SEL_KEY, JSON.stringify({escuela: e.target.value, instrumento:"", horario:"", selectionId:""}));
   });
 
   document.getElementById("instrumento").addEventListener("change", e => {
+    document.getElementById('shared-selection-status').textContent = '';
     rebuildHorarios();
     localStorage.setItem(LS_SEL_KEY, JSON.stringify({escuela: document.getElementById("escuela").value, instrumento: e.target.value, horario: "", selectionId:""}));
   });
@@ -835,6 +873,7 @@
       ? 'Reservar y empezar'
       : (canOpenPrivately ? 'Apuntarme y esperar' : 'Reservar plaza');
     card.style.display = 'block';
+    document.getElementById('share-selection').hidden = selectionId.startsWith('legacy-');
     localStorage.setItem(LS_SEL_KEY, JSON.stringify({
       escuela: escuelaSel,
       instrumento: instSel,
@@ -845,9 +884,34 @@
   }
 
   document.getElementById("horario").addEventListener("change", e => {
+    document.getElementById('shared-selection-status').textContent = '';
+    document.getElementById('share-copy-status').textContent = '';
+    document.getElementById('shared-selection-link').style.display = 'none';
     const fila = datos.find(d => d.selectionId === e.target.value);
     if (!allowsPrivateOpening(fila)) selectedOpeningMode = 'wait';
     renderSelectedClass(fila);
+  });
+
+  document.getElementById('share-selection').addEventListener('click', async () => {
+    const selectionId = document.getElementById('horario').value;
+    if (!availabilityReady || !selectionId || selectionId.startsWith('legacy-')) return;
+    const url = buildSharedSelectionUrl(location.href, {
+      escuela: document.getElementById('escuela').value,
+      instrumento: document.getElementById('instrumento').value,
+      selectionId,
+      standardRate: Boolean(promo.active(campaigns)) && !document.getElementById('use-promotion').checked
+    });
+    const status = document.getElementById('share-copy-status');
+    try {
+      await navigator.clipboard.writeText(url);
+      status.textContent = 'Enlace copiado. Ya puedes compartirlo.';
+    } catch {
+      const input = document.getElementById('shared-selection-link');
+      input.value = url;
+      input.style.display = 'block';
+      input.select();
+      status.textContent = 'Copia este enlace para compartir el turno.';
+    }
   });
 
   document.getElementById("opening-choice").addEventListener("click", event => {

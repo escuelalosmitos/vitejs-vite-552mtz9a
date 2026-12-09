@@ -440,6 +440,45 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
     await testEnv.clearFirestore();
     await seed(testEnv);
 
+    await t.test('cada alumno registra solo la lectura de sus avisos con hora del servidor', async () => {
+      const owner = authenticated(testEnv, STUDENT);
+      const other = authenticated(testEnv, OTHER_STUDENT);
+      const teacher = authenticated(testEnv, TEACHER);
+      const path = `${ROOT}/students/${STUDENT.id}/noticeReads`;
+      await assertFails(setDoc(doc(owner, path, 'aviso-1'), { readAt: Timestamp.fromMillis(0) }));
+      await assertFails(setDoc(doc(owner, path, 'aviso-1'), { readAt: serverTimestamp(), extra: true }));
+      await assertSucceeds(setDoc(doc(owner, path, 'aviso-1'), { readAt: serverTimestamp() }));
+      await assertSucceeds(setDoc(doc(owner, path, 'tablon-2'), { readAt: serverTimestamp() }));
+      await assertSucceeds(getDocs(collection(owner, path)));
+      await assertFails(getDocs(collection(other, path)));
+      await assertFails(setDoc(doc(other, path, 'aviso-1'), { readAt: serverTimestamp() }));
+      await assertFails(getDoc(doc(teacher, path, 'aviso-1')));
+      await assertFails(deleteDoc(doc(owner, path, 'aviso-1')));
+    });
+
+    await t.test('la hora de recepción de una ausencia es del servidor y los avisos antiguos siguen admitidos', async () => {
+      const student = authenticated(testEnv, STUDENT);
+      const notice = { type: 'aviso_ausencia', status: 'pendiente', studentId: STUDENT.id, studentEmail: STUDENT.email };
+      await assertFails(setDoc(doc(student, ROOT, 'gestiones', 'aviso-fecha-inventada'), { ...notice, notifiedAt: Timestamp.fromMillis(0) }));
+      await assertSucceeds(setDoc(doc(student, ROOT, 'gestiones', 'aviso-fecha-servidor'), { ...notice, notifiedAt: serverTimestamp() }));
+      await assertSucceeds(setDoc(doc(student, ROOT, 'gestiones', 'aviso-formato-antiguo'), notice));
+    });
+
+    await t.test('contactos, inventario Mitolocker, revisiones y detalles de rentabilidad son privados de Admin', async () => {
+      const admin = authenticated(testEnv, ADMIN);
+      const student = authenticated(testEnv, STUDENT);
+      const teacher = authenticated(testEnv, TEACHER);
+      for (const suffix of [`roleData/studentContacts/entries/${STUDENT.id}`, 'roleData/mitolockerInventory/entries/test',
+        'gestionPrivateNotes/test', 'gestionPrivateNotes/test/revisions/uno']) {
+        const path = `${ROOT}/${suffix}`;
+        await assertSucceeds(setDoc(doc(admin, path), { details: 'Apunte interno de prueba' }));
+        await assertSucceeds(getDoc(doc(admin, path)));
+        await assertFails(getDoc(doc(student, path)));
+        await assertFails(getDoc(doc(teacher, path)));
+        await assertFails(setDoc(doc(student, path), { details: 'Otro texto' }));
+      }
+    });
+
     await t.test('alumno con foto: iniciar sesión no depende de revalidar una ruta ya guardada', async () => {
       const profilePath = `${ROOT}/students/${STUDENT.id}`;
       await testEnv.withSecurityRulesDisabled(async context => {

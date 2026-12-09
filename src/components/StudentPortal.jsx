@@ -26,6 +26,7 @@ import TeacherContactCard from './TeacherContactCard.jsx';
 import StudentInbox from './StudentInbox.jsx';
 import { getGymusikInstruments } from './gymusikUtils.js';
 import { getExpansionStartDate, getPublicExpansionClasses, compareClassWeekdayAndTime } from './classExpansionUtils.js';
+import { describeCancellation } from './schoolWorkflowUtils.js';
 import { getSchoolDate, getSchoolParts, schoolDateTimeMillis } from './vacationChallengeUtils.js';
 import { isBoardPublicationArchived, matchesBoardClass } from './announcementAudienceUtils.js';
 
@@ -798,6 +799,9 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
   const [trayNotifications, setTrayNotifications] = useState([]);
   const [visibleAnnouncementsCount, setVisibleAnnouncementsCount] = useState(5); 
   const [expandedAnnouncementId, setExpandedAnnouncementId] = useState(null);
+  const [noticeReads, setNoticeReads] = useState(() => new Set());
+  const [savingNoticeRead, setSavingNoticeRead] = useState('');
+  const [noticeReadError, setNoticeReadError] = useState('');
   const [myPollResponses, setMyPollResponses] = useState([]);
   const [pollDrafts, setPollDrafts] = useState({});
   const [savingPollId, setSavingPollId] = useState(null);
@@ -2510,11 +2514,44 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
     : '';
   const effectiveLastSeenTablonKey = String(profile?.lastSeenTablonKey || migratedLegacyTablonKey || '');
 
-  const hasUnreadNews = Boolean(latestAnnounceKey && (
-    effectiveLastSeenTablonKey
-      ? latestAnnounceKey > effectiveLastSeenTablonKey
-      : !legacyLastSeenTablon
-  ));
+  const isExplicitAnnouncement = announcement => !['poll', 'call'].includes(announcement.type);
+  const isAnnouncementUnread = (announcement, key) => isExplicitAnnouncement(announcement)
+    ? !noticeReads.has(`tablon-${announcement.id}`)
+    : Boolean(key && (effectiveLastSeenTablonKey ? key > effectiveLastSeenTablonKey : !legacyLastSeenTablon));
+  const hasUnreadNews = announcementReadEntries.some(({ announcement, key }) => isAnnouncementUnread(announcement, key));
+
+  useEffect(() => {
+    setNoticeReads(new Set());
+    if (!profile?.id) return undefined;
+    return onSnapshot(collection(db, 'artifacts', appId, 'students', profile.id, 'noticeReads'), snapshot => {
+      setNoticeReads(new Set(snapshot.docs.map(receipt => receipt.id)));
+    }, error => console.error('No se pudieron cargar las lecturas de avisos:', error));
+  }, [db, appId, profile?.id]);
+
+  const markNoticeRead = async receiptId => {
+    if (!profile?.id || savingNoticeRead || noticeReads.has(receiptId)) return;
+    setSavingNoticeRead(receiptId);
+    setNoticeReadError('');
+    try {
+      await setDoc(doc(db, 'artifacts', appId, 'students', profile.id, 'noticeReads', receiptId), { readAt: serverTimestamp() });
+    } catch (error) {
+      console.error('No se pudo marcar el aviso como leído:', error);
+      setNoticeReadError(receiptId);
+    } finally {
+      setSavingNoticeRead('');
+    }
+  };
+
+  const renderNoticeRead = receiptId => (
+    <span className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+      {noticeReads.has(receiptId)
+        ? <span className="flex items-center gap-1 font-bold text-emerald-700"><CheckCircle className="w-4 h-4"/> Leído</span>
+        : <button type="button" disabled={Boolean(savingNoticeRead)} onClick={() => markNoticeRead(receiptId)} className="rounded-lg border border-zinc-300 px-3 py-1.5 font-bold text-slate-800 hover:bg-zinc-100 disabled:opacity-50">
+            {savingNoticeRead === receiptId ? 'Guardando…' : 'Marcar como leído'}
+          </button>}
+      {noticeReadError === receiptId && !noticeReads.has(receiptId) && <span role="alert" className="text-red-700">No se pudo guardar la lectura. Vuelve a intentarlo.</span>}
+    </span>
+  );
 
   // Migra silenciosamente el estado antiguo. Si ya no existe la publicación de referencia,
   // toma como línea base lo que el alumno tenía visible al desplegar esta versión para no
@@ -2577,11 +2614,8 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
         title: announcement.title || 'Nueva publicación en el tablón',
         description: announcement.content || announcement.callResponsePrompt || 'Consulta la información publicada por la escuela.',
         timestamp,
-        areaUnread: Boolean(announcementReadKey && (
-          effectiveLastSeenTablonKey
-            ? announcementReadKey > effectiveLastSeenTablonKey
-            : !legacyLastSeenTablon
-        )),
+        explicitRead: isExplicitAnnouncement(announcement),
+        areaUnread: isAnnouncementUnread(announcement, announcementReadKey),
         source: announcement
       };
     });
@@ -2603,19 +2637,19 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
           title: notification.title || 'Recordatorio',
           description: notification.content || '',
           timestamp,
-          areaUnread: key > String(profile?.lastSeenNotificationTray || ''),
+          explicitRead: true,
+          areaUnread: !noticeReads.has(`aviso-${notification.id}`),
           source: notification
         };
       });
 
     return [...workshopItems, ...announcementItems, ...directNotificationItems]
-      .sort((left, right) => right.key.localeCompare(left.key))
-      .slice(0, 6);
-  }, [visibleWorkshops, visibleAnnouncements, trayNotifications, profile?.lastSeenExtras, effectiveLastSeenTablonKey, legacyLastSeenTablon, profile?.lastSeenNotificationTray, pollClock]);
+      .sort((left, right) => right.key.localeCompare(left.key));
+  }, [visibleWorkshops, visibleAnnouncements, trayNotifications, profile?.lastSeenExtras, effectiveLastSeenTablonKey, legacyLastSeenTablon, pollClock, noticeReads]);
 
   const latestPortalNotificationKey = portalNotifications[0]?.key || '';
   const newTrayNotifications = portalNotifications.filter(item => (
-    item.areaUnread && item.key > String(profile?.lastSeenNotificationTray || '')
+    item.areaUnread && (item.explicitRead || item.key > String(profile?.lastSeenNotificationTray || ''))
   ));
   const hasUnreadNotificationTray = newTrayNotifications.length > 0;
 
@@ -4102,7 +4136,8 @@ ${payload.details || payload.title || 'Sin detalles añadidos.'}`;
         teacherKeys: [normalizeTeacherKey(absenceModal.clase.teacher)],
         teacherEmails: teacherEmail ? [teacherEmail] : [],
         status: 'pendiente',
-        date: new Date().toISOString()
+        date: new Date().toISOString(),
+        notifiedAt: serverTimestamp()
       });
 
       let teacherEmailRequested = false;
@@ -4227,6 +4262,12 @@ ${payload.details || payload.title || 'Sin detalles añadidos.'}`;
       showToast('Esta fecha ya no tiene plazas disponibles. Elige otra fecha o turno.', 'error');
       return;
     }
+    if (gestionModal.type === 'cambio_horario') {
+      const currentTarget = allClasses.find(clase => getClassRefPath(clase) === getClassRefPath(selectedNewClass || {}));
+      if (!currentTarget || !isEligibleClassChangeTarget(currentTarget, gestionModal.changeKind)) {
+        return showToast('El turno ya no está en marcha o no tiene plazas libres. Elige otro.', 'error');
+      }
+    }
     let expansionStartDate = '';
     let expansionTarget = null;
     if (isAmpliarClases) {
@@ -4281,10 +4322,11 @@ ${payload.details || payload.title || 'Sin detalles añadidos.'}`;
           serviceSelectionVersion: 1,
           cancelledServiceKeys: selectedBajaServiceKeys,
           cancelClasses: bajaClassesRequested,
-          cancelledServicesLabel: activeFixedServices(profile).filter(service => selectedBajaServiceKeys.includes(service.key)).map(service => service.name).join(', ')
+          cancelledServicesLabel: activeFixedServices(profile).filter(service => selectedBajaServiceKeys.includes(service.key)).map(service => service.name).join(', '),
+          cancellationSummary: getCancellationSummary({ isBajaTotalRequest, resolvedSourceClass, services: selectedBajaServiceKeys })
         } : {}),
         title: gestionUiCopyForPayload.title || gestionModal.title,
-        details: isBajaSelection ? `${bajaClassesRequested ? 'Baja de clases. ' : 'Conserva sus clases. '}Servicios solicitados: ${activeFixedServices(profile).filter(service => selectedBajaServiceKeys.includes(service.key)).map(service => service.name).join(', ') || 'ninguno'}. ${gestionText}` : gestionText,
+        details: gestionText,
         requestedClass: selectedNewClass ? selectedNewClass.id : null,
         ...(selectedNewClass?.refPath ? { requestedClassRefPath: selectedNewClass.refPath } : {}),
         ...(isTicketRedemption ? { requestedClassRefPath: getClassRefPath(selectedNewClass) } : {}),
@@ -4818,6 +4860,35 @@ END:VCALENDAR`;
   const activeServicesForBaja = activeFixedServices(profile || {}).map(service => service.key === 'mitoverso'
     ? { ...service, monthlyFee: mitoversoMonthlyFee(fixedMyClasses.length > 0) }
     : service);
+  const getCancellationSummary = ({ isBajaTotalRequest, resolvedSourceClass, services }) => {
+    const allClassesCancelled = bajaClassesRequested && (isBajaTotalRequest || (fixedSeatClasses.length === 1 && resolvedSourceClass));
+    const classes = bajaClassesRequested
+      ? isBajaTotalRequest ? 'Todas las clases'
+        : resolvedSourceClass ? `Plaza de ${formatClassLineForAdminCopy(resolvedSourceClass)}` : 'Plaza de clases por seleccionar'
+      : '';
+    const keptServices = activeServicesForBaja.filter(service => !services.includes(service.key)).map(service => service.name);
+    return describeCancellation({
+      classes, services: activeServicesForBaja.filter(service => services.includes(service.key)).map(service => service.name),
+      keeps: [...(!allClassesCancelled && fixedSeatClasses.length ? [bajaClassesRequested ? 'Demás plazas' : 'Clases'] : []), ...keptServices],
+      complete: Boolean(allClassesCancelled && keptServices.length === 0)
+    });
+  };
+  const getStoredCancellationSummary = gestion => {
+    if (gestion.cancellationSummary) return gestion.cancellationSummary;
+    const classes = gestion.type === 'baja_servicios' ? ''
+      : gestion.sourceClassLine ? `Plaza de ${gestion.sourceClassLine}` : 'Todas las clases';
+    const services = gestion.cancelledServicesLabel ? [gestion.cancelledServicesLabel] : [];
+    return describeCancellation({ classes, services });
+  };
+  const hasActiveClassStudents = clase => {
+    if (clase.activeStudentCount != null && Number.isFinite(Number(clase.activeStudentCount))) return Number(clase.activeStudentCount) > 0;
+    return (clase.students || []).some(entry => entry.isRecovery !== true && entry.isTemporaryRelocation !== true
+      && isStudentEntryActiveOnDate(entry, {}, todayStr)
+      && !isStudentInMaintenanceForDate(getStudentEntryId(entry), todayStr));
+  };
+  const isEligibleClassChangeTarget = (clase, changeKind) => !isPunctualClass(clase) && hasActiveClassStudents(clase)
+    && (changeKind !== 'private_to_group' || Number(clase.capacity) > 1)
+    && getCommittedSeatCountForClass(clase, todayStr) < Number(clase.capacity || 4);
   const shouldShowBajaRevocationNotice = Boolean(profile?.scheduledBaja || scheduledBajaGestion);
   const pendingMitoversoSignup = hasPendingExtraSignup('mitoverso');
   const pendingMitoboxSignup = hasPendingExtraSignup('mitobox');
@@ -5182,20 +5253,11 @@ END:VCALENDAR`;
         availableClasses = getPublicExpansionClasses(publicExpansion.payload, allClasses, expansionOwnedClasses, todayStr, targetInstrument);
       } else availableClasses = allClasses.filter(c => {
         if (c.subject !== targetInstrument) return false;
+        if (isPunctualClass(c)) return false;
         if (isTicketRedemption && c.recoveryEnabled === false) return false;
-        
-        const activeStudents = Number.isFinite(Number(c.activeStudentCount))
-          ? Number(c.activeStudentCount)
-          : (c.students || []).filter(s => {
-              if (!isStudentEntryActiveOnDate(s, {}, todayStr)) return false;
-              return !isStudentInMaintenanceForDate(getStudentEntryId(s), todayStr);
-            }).length;
-        if (activeStudents === 0) return false;
-
+        if (!isTicketRedemption && !isEligibleClassChangeTarget(c, gestionModal.changeKind)) return false;
         const maxCap = parseInt(c.capacity || 4);
-        if (gestionModal.type === 'cambio_horario' && gestionModal.changeKind === 'private_to_group' && maxCap <= 1) return false;
-        const currentStudents = getCommittedSeatCountForClass(c, todayStr);
-        if (isTicketRedemption ? getRecoveryDatesForClass(c, selectedRecoveryTicket).length === 0 : currentStudents >= maxCap) return false;
+        if (isTicketRedemption && (!hasActiveClassStudents(c) || getRecoveryDatesForClass(c, selectedRecoveryTicket).length === 0)) return false;
         if ((isTicketRedemption ? fixedSeatClasses : myClasses).some(ownClass => getClassRefPath(ownClass) === getClassRefPath(c))) return false;
         
         if (isTicketRedemption && targetInstrument === 'Guitarra') {
@@ -5204,7 +5266,7 @@ END:VCALENDAR`;
         
         return true;
       });
-      if (gestionModal.type === 'cambio_horario' || isTicketRedemption) availableClasses.sort(compareClassWeekdayAndTime);
+      availableClasses.sort(compareClassWeekdayAndTime);
     }
 
     const isMaintenanceChoiceInvalid = isMaintenanceRequest && ![1, 2].includes(Number(maintenanceMonths));
@@ -5521,6 +5583,9 @@ END:VCALENDAR`;
             </div>
           )}
 
+          {isBajaSelection && <div className="mb-4 p-3 rounded-xl border border-rose-200 bg-rose-50 text-sm text-rose-950 whitespace-pre-line">
+            {getCancellationSummary({ isBajaTotalRequest, resolvedSourceClass, services: [...bajaServiceKeys, ...(autoCancelsMitolocker ? ['mitolocker'] : [])] })}
+          </div>}
           <textarea placeholder={modalPlaceholder} value={gestionText} onChange={(e) => setGestionText(e.target.value)} className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-2xl focus:border-black outline-none min-h-[100px] resize-y text-sm font-medium mb-6"/>
           
           <button onClick={sendGestion} disabled={isSendDisabled} className="w-full bg-black text-white font-black py-4 rounded-xl uppercase text-xs tracking-widest hover:bg-zinc-800 transition-colors shadow-lg flex justify-center items-center gap-2 disabled:opacity-50">
@@ -6399,6 +6464,7 @@ END:VCALENDAR`;
                             </span>
                             <strong className="block text-sm font-black text-slate-900 mt-1 leading-tight">{item.title}</strong>
                             <p className="text-[11px] font-medium text-zinc-600 mt-2 leading-relaxed whitespace-pre-wrap break-words">{item.description}</p>
+                            {renderNoticeRead(`aviso-${item.id}`)}
                             {safeUrl && (
                               <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-widest text-emerald-800 hover:text-emerald-950">
                                 Abrir enlace <ChevronRight className="w-3 h-3" />
@@ -6510,6 +6576,7 @@ END:VCALENDAR`;
                 <strong className="font-black uppercase tracking-widest text-[11px] block mb-2 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4"/> Baja programada
                 </strong>
+                {scheduledBajaGestion && <p className="mb-2 whitespace-pre-line">{getStoredCancellationSummary(scheduledBajaGestion)}{scheduledBajaGestion.bajaClassEndDate ? `\nÚltimo día de clase · ${formatDateSpanish(scheduledBajaGestion.bajaClassEndDate)}` : ''}</p>}
                 Si cambias de opinión, puedes solicitar la revocación hasta el día 19 inclusive enviando un mensaje a Administración desde «Gestiones» → «Dudas u otras gestiones». La revocación no es automática y solo podrá aceptarse si la plaza continúa disponible.
               </div>
             )}
@@ -6851,6 +6918,7 @@ END:VCALENDAR`;
                     <div key={proc.id} className="p-4 bg-zinc-50 border border-zinc-100 rounded-2xl flex items-center justify-between">
                        <div>
                          <p className="text-xs font-black uppercase text-slate-800 tracking-tight">{proc.studentPortalTitle || proc.title}</p>
+                         {['baja', 'baja_servicios'].includes(proc.type) && <p className="text-[11px] text-zinc-600 mt-1.5 whitespace-pre-line">{getStoredCancellationSummary(proc)}</p>}
                          {proc.studentPortalMessage && <p className="text-[11px] font-medium text-zinc-600 mt-1.5 leading-relaxed">{proc.studentPortalMessage}</p>}
                          <p className="text-[10px] font-bold text-zinc-500 uppercase mt-1">{proc.source === 'manual_admin' ? 'Abierto por Administración el' : 'Solicitado el'} {new Date(proc.date).toLocaleDateString('es-ES')}</p>
                        </div>
@@ -7415,6 +7483,7 @@ END:VCALENDAR`;
                         <button onClick={() => toggleAnnouncementExpanded(ann.id)} className="mt-5 inline-flex items-center justify-center gap-2 bg-black text-white px-4 py-3 rounded-2xl font-black uppercase tracking-widest text-[10px] hover:bg-zinc-800 transition-colors shadow-sm">
                           {isExpanded ? 'Mostrar menos' : 'Leer más'} <ArrowRight className={`w-4 h-4 transition-transform ${isExpanded ? '-rotate-90' : 'rotate-90'}`}/>
                         </button>
+                        {renderNoticeRead(`tablon-${ann.id}`)}
                         {isExpanded && getSafeAnnouncementUrl(ann.url) && (
                           <a href={getSafeAnnouncementUrl(ann.url)} target="_blank" rel="noopener noreferrer" className="mt-5 inline-flex items-center justify-center gap-2 bg-black text-white px-4 py-3 rounded-2xl font-black uppercase tracking-widest text-[10px] hover:bg-zinc-800 transition-colors shadow-sm">
                             <LinkIcon className="w-4 h-4"/> Abrir enlace

@@ -520,6 +520,14 @@ service cloud.firestore {
         ));
         allow delete: if isAdmin();
       }
+
+      match /noticeReads/{receiptId} {
+        allow read: if ownsStudentRecord(appId, studentId);
+        allow create, update: if ownsStudentRecord(appId, studentId)
+          && receiptId.matches('^(tablon|aviso)-[^/]{1,180}$')
+          && request.resource.data.keys().hasOnly(['readAt'])
+          && request.resource.data.readAt == request.time;
+      }
     }
 
     match /artifacts/{appId}/settings/{settingId} {
@@ -913,6 +921,8 @@ service cloud.firestore {
         studentCreatesOwnResource(appId)
         && request.resource.data.get('status', '') == 'pendiente'
         && request.resource.data.get('type', '') != 'reserva_mitobox'
+        && (!('notifiedAt' in request.resource.data)
+          || (request.resource.data.get('type', '') == 'aviso_ausencia' && request.resource.data.notifiedAt == request.time))
         && request.resource.data.get('tadosiDone', false) == false
         && !request.resource.data.keys().hasAny(['tadosiDoneAt', 'tadosiDoneBy', 'skipTadosi', 'workflowStatus', 'mitoboxIdentityVerifiedAt', 'mitoboxIdentityVerifiedBy', 'mitoversoIdentityVerifiedAt', 'mitoversoIdentityVerifiedBy', 'extraServiceActivatedAt', 'scheduledAction', 'scheduledEffectiveDate'])
         && !request.resource.data.keys().hasAny(['legacyMitoboxMigrationApprovedAt', 'legacyMitoboxMigrationApprovedBy', 'consolidatedAt', 'executionMode'])
@@ -929,6 +939,7 @@ service cloud.firestore {
         && teacherInTeacherEmails(appId, request.resource.data)
         && resource.data.get('type', '') != 'alta_mitolocker' && request.resource.data.get('type', '') != 'alta_mitolocker'
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mitolockerContract'])
+        && request.resource.data.get('notifiedAt', null) == resource.data.get('notifiedAt', null)
         && request.resource.data.teacherEmails == resource.data.teacherEmails
         && request.resource.data.studentId == resource.data.studentId
         && request.resource.data.studentEmail == resource.data.studentEmail

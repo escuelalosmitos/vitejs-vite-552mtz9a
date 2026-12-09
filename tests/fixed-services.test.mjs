@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { parse } from 'espree';
 import * as utils from '../src/components/fixedServicesUtils.js';
 import * as locker from '../src/components/mitolockerContractUtils.js';
+import { describeCancellation } from '../src/components/schoolWorkflowUtils.js';
 const sources = await Promise.all(['AdminPortal.jsx', 'StudentPortal.jsx', '../App.jsx'].map(name => readFile(`src/components/${name}`, 'utf8')));
 const asts = sources.map(source => parse(source, {ecmaVersion:'latest',sourceType:'module',range:true,ecmaFeatures:{jsx:true}}));
 function expression(index, name) {
@@ -46,6 +47,8 @@ function studentContext(overrides={}) {
     ADMIN_COPY_GESTION_TYPES:new Set(),showToast:(...args)=>toasts.push(args),myGestiones:[],
     setIsSendingGestion:noop,setGestionModal:noop,setGestionText:noop,setSelectedNewClass:noop,setSelectedSourceClass:noop,setSelectedRecoveryTicketId:noop,setSelectedRecoverySubject:noop,setBajaTotalRequested:noop,setSelectedRecoveryDate:noop,setMaintenanceMonths:noop,setAcceptLatePenalty:noop,setSelectedInst:noop,
     ...overrides};
+  Object.assign(context, { describeCancellation, fixedSeatClasses: context.fixedMyClasses, activeServicesForBaja: utils.activeFixedServices(context.profile) });
+  context.getCancellationSummary = load(1, 'getCancellationSummary', context);
   return {context,writes,toasts};
 }
 test('el envío real de alumno distingue baja de servicio, combinada y última plaza sin extras',async()=>{
@@ -139,7 +142,8 @@ test('admin aplica el contrato y cierra el alta juntos tras comprobar la solicit
     isGestionTadosiDone: gestion => gestion.tadosiDone === true,
     runTransaction: async (_, callback) => {
       const writes = [];
-      await callback({get: async ref => ({data: () => ref.endsWith('/g1') ? saved : student}), update: (ref, data) => writes.push({ref, data: clean(data)})});
+      const capture = (ref, data) => writes.push({ref, data: clean(data)});
+      await callback({get: async ref => ({data: () => ref.endsWith('/g1') ? saved : student}), update: capture, set: capture});
       commits.push(writes);
     }
   });
@@ -157,6 +161,8 @@ test('admin aplica el contrato y cierra el alta juntos tras comprobar la solicit
   assert.equal(commits[0][0].data.mitolockerContractGestionId, 'g1');
   assert.equal(commits[0][0].data.mitolockerMode, 'exclusivo');
   assert.equal(commits[0][1].data.status, 'completado');
+  assert.equal(commits[0][2].ref, 'artifacts/app/roleData/mitolockerInventory/entries/g1');
+  assert.equal(commits[0][2].data.instrument, 'Guitarra ficticia');
 });
 
 test('el selector Mitolocker empieza vacío y desmarca la aceptación al cambiar la modalidad', async () => {

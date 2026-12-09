@@ -137,11 +137,18 @@ function MitolockerRoster({ students = [], db, appId, canUseMitolocker }) {
   const [filter, setFilter] = useState('all');
   const [studentId, setStudentId] = useState('');
   const [mode, setMode] = useState('compartido');
+  const [inventory, setInventory] = useState({});
+  const [instrument, setInstrument] = useState('');
+  const [editingInstrument, setEditingInstrument] = useState(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const active = students.filter(student => student.hasMitolocker && student.globalStatus !== 'baja');
+  const inventoryIdFor = student => student.mitolockerInventoryId || student.mitolockerContractGestionId || `legacy-${student.id}`;
+  useEffect(() => onSnapshot(collection(db, 'artifacts', appId, 'roleData', 'mitolockerInventory', 'entries'), snapshot => {
+    setInventory(Object.fromEntries(snapshot.docs.map(entry => [entry.id, entry.data()])));
+  }, () => setMessage('No se pudo cargar el inventario de Mitolocker.')), [db, appId]);
   const visible = active.filter(student => (filter === 'all' || student.mitolockerMode === filter)
-    && `${student.name || ''} ${student.email || ''}`.toLowerCase().includes(search.toLowerCase()))
+    && `${student.name || ''} ${student.email || ''} ${inventory[inventoryIdFor(student)]?.instrument || ''}`.toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'es'));
   const update = async (id, value) => {
     if (!id || saving) return;
@@ -149,10 +156,40 @@ function MitolockerRoster({ students = [], db, appId, canUseMitolocker }) {
     if (!window.confirm(`¿${value ? `Activar ${MITOLOCKER_MODES[value]?.name}` : 'Desactivar Mitolocker'}? Revisa la cuota en Tadosi si corresponde.`)) return;
     setSaving(true); setMessage('');
     try {
-      await updateDoc(doc(db, 'artifacts', appId, 'students', id), mitolockerPatch(value));
+      const studentRef = doc(db, 'artifacts', appId, 'students', id);
+      const inventoryId = crypto.randomUUID();
+      await runTransaction(db, async tx => {
+        const snapshot = await tx.get(studentRef);
+        const current = snapshot.data();
+        if (!current) throw new Error('El alumno ya no existe.');
+        if (id === studentId && current.hasMitolocker) throw new Error('Esta alta ya se ha activado.');
+        if (value && !current.hasMitolocker) {
+          tx.set(doc(db, 'artifacts', appId, 'roleData', 'mitolockerInventory', 'entries', inventoryId), {
+            studentId: id, instrument: instrument.trim(), updatedAt: nowIso()
+          });
+          tx.update(studentRef, { ...mitolockerPatch(value), mitolockerInventoryId: inventoryId });
+        } else {
+          tx.update(studentRef, mitolockerPatch(value));
+        }
+      });
       setMessage('Mitolocker actualizado.'); setStudentId('');
+      setInstrument('');
     } catch (error) { setMessage(`No se ha podido guardar: ${error.message}`); }
     finally { setSaving(false); }
+  };
+  const saveInstrument = async student => {
+    if (saving || editingInstrument?.studentId !== student.id) return;
+    setSaving(true);
+    setMessage('');
+    try {
+      await setDoc(doc(db, 'artifacts', appId, 'roleData', 'mitolockerInventory', 'entries', inventoryIdFor(student)), {
+        studentId: student.id, instrument: editingInstrument.value.trim(), updatedAt: nowIso()
+      }, { merge: true });
+      setEditingInstrument(null);
+      setMessage('Instrumento guardado.');
+    } catch (error) {
+      setMessage(`No se pudo guardar el instrumento: ${error.message}`);
+    } finally { setSaving(false); }
   };
   return <div className="space-y-5">
     <div className="bg-white p-6 border rounded-3xl space-y-4">
@@ -165,12 +202,26 @@ function MitolockerRoster({ students = [], db, appId, canUseMitolocker }) {
         <select aria-label="Modalidad para alta en Mitolocker" value={mode} onChange={event => setMode(event.target.value)} className="p-3 border rounded-xl"><option value="compartido">Compartido · gratis</option><option value="exclusivo">Exclusivo · 5 €/mes</option></select>
         <button type="button" disabled={!studentId || saving} onClick={() => update(studentId, mode)} className="p-3 bg-black text-white rounded-xl font-bold disabled:opacity-50">Activar</button>
       </div>
-      <div className="flex flex-col sm:flex-row gap-3"><input aria-label="Buscar usuario de Mitolocker" placeholder="Buscar por nombre o correo" value={search} onChange={event => setSearch(event.target.value)} className="p-3 border rounded-xl flex-1"/><select aria-label="Filtrar Mitolocker por modalidad" value={filter} onChange={event => setFilter(event.target.value)} className="p-3 border rounded-xl"><option value="all">Todas las modalidades</option><option value="compartido">Compartido</option><option value="exclusivo">Exclusivo</option></select></div>
+      {studentId && <label className="block text-sm font-bold">Instrumento depositado (uso interno)
+        <input value={instrument} onChange={event => setInstrument(event.target.value)} maxLength={300} placeholder="Marca, modelo y señas identificativas" className="block w-full mt-1 p-3 border rounded-xl font-normal"/>
+      </label>}
+      <div className="flex flex-col sm:flex-row gap-3"><input aria-label="Buscar usuario de Mitolocker" placeholder="Buscar por nombre, correo o instrumento" value={search} onChange={event => setSearch(event.target.value)} className="p-3 border rounded-xl flex-1"/><select aria-label="Filtrar Mitolocker por modalidad" value={filter} onChange={event => setFilter(event.target.value)} className="p-3 border rounded-xl"><option value="all">Todas las modalidades</option><option value="compartido">Compartido</option><option value="exclusivo">Exclusivo</option></select></div>
     </div>
     <div className="bg-white border rounded-3xl overflow-hidden">
       {visible.length === 0 ? <p className="p-6 text-zinc-500">No hay alumnos con este filtro.</p> : visible.map(student => (
         <div key={student.id} className="p-4 border-b last:border-b-0 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
-          <div><p className="font-black">{student.name}</p><p className="text-xs text-zinc-500">{student.email}</p></div>
+          <div className="min-w-0">
+            <p className="font-black">{student.name}</p><p className="text-xs text-zinc-500">{student.email}</p>
+            {editingInstrument?.studentId === student.id
+              ? <form onSubmit={event => { event.preventDefault(); saveInstrument(student); }} className="mt-2 flex flex-wrap items-center gap-2">
+                  <input aria-label="Instrumento depositado" value={editingInstrument.value} onChange={event => setEditingInstrument({ studentId: student.id, value: event.target.value })} maxLength={300} className="min-w-0 border rounded-xl p-2"/>
+                  <button disabled={saving} className="font-bold text-sm underline">Guardar</button>
+                  <button type="button" disabled={saving} onClick={() => setEditingInstrument(null)} className="text-sm">Cancelar</button>
+                </form>
+              : <button type="button" className="mt-2 text-sm text-left font-bold underline break-words" onClick={() => setEditingInstrument({ studentId: student.id, value: inventory[inventoryIdFor(student)]?.instrument || '' })}>
+                  {inventory[inventoryIdFor(student)]?.instrument || 'Anotar instrumento depositado'}
+                </button>}
+          </div>
           <div className="flex flex-wrap gap-2 items-center">
             {student.mitolockerContractGestionId && <button type="button" onClick={() => setDeliveryStudent(student)} className="text-sm font-bold text-amber-900 underline">Contrato y entrega</button>}
             <select aria-label={`Modalidad de ${student.name}`} disabled={saving} value={student.mitolockerMode || ''} onChange={event => update(student.id, event.target.value)} className="p-3 border rounded-xl">

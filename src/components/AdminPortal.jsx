@@ -21,11 +21,14 @@ import { createRecoveryCapacityStore } from './recoveryCapacityStore.js';
 import ServicesAdmin from './ServicesAdmin';
 import PublicEnrollmentView from './PublicEnrollmentView.jsx';
 import { publishWebAvailability, saveCenterAvailability, saveClassWebSettings } from './publicAvailabilityStore.js';
-import AdminStudentContactPhone from './AdminStudentContactPhone.jsx';
 import PersonalMessageComposer from './PersonalMessageComposer.jsx';
 import EnrollmentPromotionsAdmin from './EnrollmentPromotionsAdmin.jsx';
 import { enrollmentPromotions } from './enrollmentPromotions.js';
 import { getGymusikInstruments } from './gymusikUtils.js';
+import { compareClassOptions, describeCancellation, formatSchoolTimestamp, getProfitabilityFollowups, getRoomCollisionDate } from './schoolWorkflowUtils.js';
+import { getPublicFormStartDate } from './publicEnrollmentUtils.js';
+import AdminStudentFollowupEditor, { isEditableStudentFollowup } from './AdminStudentFollowupEditor.jsx';
+import AdminStudentContactPhone from './AdminStudentContactPhone.jsx';
 import ResponsiveAdminDetail from './ResponsiveAdminDetail.jsx';
 import { getExpansionStartDate, getExpansionDateError, buildPublicClassSelectionId, getPublishedExpansionClass, isPublicExpansionSeat, isExpansionDate } from './classExpansionUtils.js';
 import { formatLocatorTurn, locatorClassSignature, locatorStudentPlanningData, buildLocatorEmailPayload } from './locatorEmailUtils.js';
@@ -2280,8 +2283,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
   const [maintenancePeriods, setMaintenancePeriods] = useState([]);
   const [teacherTasks, setTeacherTasks] = useState([]);
   const [teacherEvaluations, setTeacherEvaluations] = useState([]);
-  const [latestTeacherEvaluationAt, setLatestTeacherEvaluationAt] = useState('');
-  const [teacherEvaluationsSeenAt, setTeacherEvaluationsSeenAt] = useState('');
+  const [teacherEvaluationReadState, setTeacherEvaluationReadState] = useState({});
   const [teacherEvaluationReadStateLoaded, setTeacherEvaluationReadStateLoaded] = useState(false);
   const [workshopRegistrations, setWorkshopRegistrations] = useState([]);
   const [pollResponses, setPollResponses] = useState([]);
@@ -2380,6 +2382,9 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
   const [studentDossierModal, setStudentDossierModal] = useState(null);
   const [temporaryRelocationModal, setTemporaryRelocationModal] = useState(null);
   const [manualTaskModal, setManualTaskModal] = useState(false);
+  const [manualStudentEdit, setManualStudentEdit] = useState(null);
+  const [punctualStudentSearch, setPunctualStudentSearch] = useState('');
+  const [savingNewClass, setSavingNewClass] = useState(false);
   const [payrollAdjustModal, setPayrollAdjustModal] = useState(null);
   const [inboxSection, setInboxSection] = useState('gestiones');
   const [teacherTaskInboxFilter, setTeacherTaskInboxFilter] = useState('todas');
@@ -2737,8 +2742,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     setDeferredDataStatus(previous => ({
       ...previous,
       records: 'loading',
-      payrollAdjustments: 'loading',
-      teacherEvaluations: 'loading'
+      payrollAdjustments: 'loading'
     }));
 
     const unsubRecords = subscribeVerifiedAdminSnapshot({
@@ -2759,15 +2763,6 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       onStatus: status => setDeferredDataStatus(previous => ({ ...previous, payrollAdjustments: status }))
     });
 
-    const unsubTeacherEvaluations = subscribeVerifiedAdminSnapshot({
-      reference: collection(db, 'artifacts', appId, 'teacherEvaluations'),
-      label: 'las evaluaciones docentes',
-      applySnapshot: snap => {
-        setTeacherEvaluations(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => new Date(b.createdAt || b.date || 0) - new Date(a.createdAt || a.date || 0)));
-      },
-      onStatus: status => setDeferredDataStatus(previous => ({ ...previous, teacherEvaluations: status }))
-    });
-
     const unsubTeacherDisciplinaryEvents = subscribeVerifiedAdminSnapshot({
       reference: collection(db, 'artifacts', appId, 'teacherDisciplinaryEvents'),
       label: 'el registro disciplinario docente',
@@ -2782,39 +2777,31 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     return () => {
       unsubRecords();
       unsubPayrollAdjustments();
-      unsubTeacherEvaluations();
       unsubTeacherDisciplinaryEvents();
     };
   }, [needsTeacherHistoryData, appId, db, deferredRetryVersion]);
 
   useEffect(() => {
     if (!user?.uid) return undefined;
-    const readStateRef = doc(db, 'artifacts', appId, 'adminUiState', user.uid);
-    getDoc(readStateRef)
-      .then(snapshot => setTeacherEvaluationsSeenAt(String(snapshot.data()?.teacherEvaluationsSeenAt || '')))
-      .catch(error => console.warn('No se pudo cargar el estado de lectura de evaluaciones:', error))
-      .finally(() => setTeacherEvaluationReadStateLoaded(true));
-
-    return onSnapshot(
-      query(collection(db, 'artifacts', appId, 'teacherEvaluations'), orderBy('createdAt', 'desc'), limit(1)),
-      snapshot => {
-        const latest = snapshot.docs[0]?.data();
-        setLatestTeacherEvaluationAt(String(latest?.createdAt || latest?.date || ''));
+    setTeacherEvaluationReadStateLoaded(false);
+    setDeferredDataStatus(previous => ({ ...previous, teacherEvaluations: 'loading' }));
+    const unsubscribeEvaluations = subscribeVerifiedAdminSnapshot({
+      reference: collection(db, 'artifacts', appId, 'teacherEvaluations'),
+      label: 'las evaluaciones docentes',
+      applySnapshot: snap => {
+        setTeacherEvaluations(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => new Date(b.createdAt || b.date || 0) - new Date(a.createdAt || a.date || 0)));
       },
-      error => console.warn('No se pudo comprobar si hay evaluaciones nuevas:', error)
-    );
-  }, [appId, db, user?.uid]);
-
-  useEffect(() => {
-    if (activeTab !== 'teachers' || !user?.uid || !teacherEvaluationReadStateLoaded || !latestTeacherEvaluationAt) return;
-    if (String(latestTeacherEvaluationAt) <= String(teacherEvaluationsSeenAt || '')) return;
-    setTeacherEvaluationsSeenAt(latestTeacherEvaluationAt);
-    setDoc(doc(db, 'artifacts', appId, 'adminUiState', user.uid), {
-      teacherEvaluationsSeenAt: latestTeacherEvaluationAt,
-      updatedAt: new Date().toISOString(),
-      updatedBy: user?.email || 'admin'
-    }, { merge: true }).catch(error => console.warn('No se pudo marcar las evaluaciones como vistas:', error));
-  }, [activeTab, appId, db, user?.uid, user?.email, teacherEvaluationReadStateLoaded, latestTeacherEvaluationAt, teacherEvaluationsSeenAt]);
+      onStatus: status => setDeferredDataStatus(previous => ({ ...previous, teacherEvaluations: status }))
+    });
+    const unsubscribeReadState = onSnapshot(doc(db, 'artifacts', appId, 'adminUiState', user.uid), snapshot => {
+      setTeacherEvaluationReadState(snapshot.data() || {});
+      setTeacherEvaluationReadStateLoaded(true);
+    }, error => console.warn('No se pudo cargar el estado de lectura de evaluaciones:', error));
+    return () => {
+      unsubscribeReadState();
+      unsubscribeEvaluations();
+    };
+  }, [appId, db, user?.uid, deferredRetryVersion]);
 
   useEffect(() => {
     if (!needsPollResponsesData) return undefined;
@@ -3978,9 +3965,10 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
         const formationMinimum = getFormationMinimumStudentCount(clase);
         const storedStartDate = normalizeGestionDateString(clase.startDate || '');
         const autoAdvanceStartDate = clase.autoAdvanceStartDate === true;
-        const publicStartDate = autoAdvanceStartDate
-          ? getAutoAdvancedClassStartDate(storedStartDate, dayNum, todayStr)
-          : storedStartDate;
+        const center = findCenterByValue(centers, clase.centerId || clase.sede);
+        const closedStartDates = storedStartDate ? [...new Set([...(settings.festivos || []), ...(settings.vacaciones || []), ...(center?.holidays || [])])]
+          .filter(date => date >= todayStr && getDateDayIndex(date) === dayNum).sort() : [];
+        const publicStartDate = getPublicFormStartDate(storedStartDate, dayNum, autoAdvanceStartDate, todayStr, closedStartDates);
         const availabilityDate = publicStartDate && publicStartDate > todayStr ? publicStartDate : todayStr;
         const occupiedSeats = (clase.students || []).filter(studentEntry => (
           isPublicCommittedSeat(studentEntry, availabilityDate)
@@ -4006,6 +3994,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
           precio: String(clase.price || '').trim(),
           detalles: String(clase.publicDetails || '').trim(),
           inicio: publicStartDate || null,
+          ...(closedStartDates.length ? { closedStartDates } : {}),
           autoAdvanceStartDate,
           allowPrivateOpening: Boolean(
             autoAdvanceStartDate
@@ -4035,7 +4024,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       sourceCenters,
       signature: buildPublicAvailabilitySignature([classes, campaigns])
     };
-  }, [recurringClassesOnly, students, todayStr, settings.enrollmentPromotions, centers]);
+  }, [recurringClassesOnly, students, todayStr, settings.enrollmentPromotions, settings.festivos, settings.vacaciones, centers]);
 
   // Proyecciones privadas para el Área del Alumno. Contienen únicamente los
   // campos que esa interfaz necesita y nunca incluyen alumnos de otras clases,
@@ -6177,6 +6166,7 @@ ${portalAction} accediendo a tu portal.`;
     ajuste_cuota_apertura_grupo: 'Ajustar cuota al formarse el grupo',
     reserva_mitobox: 'Reserva Mitobox',
     tarea_manual: 'Tarea manual',
+    seguimiento_rentabilidad: 'Seguimiento de rentabilidad',
     llamada: 'Llamada pendiente',
     seguimiento: 'Seguimiento',
     incidencia_manual: 'Incidencia'
@@ -6230,9 +6220,15 @@ ${portalAction} accediendo a tu portal.`;
   };
 
   const getBajaScopeLabel = (gestion = {}) => {
-    if (gestion.type === 'baja_servicios') return `Solo servicios: ${gestion.cancelledServicesLabel || (gestion.cancelledServiceKeys || []).join(', ')}`;
+    const serviceLabels = gestion.cancelledServicesLabel || fixedServiceSummary(gestion);
+    if (gestion.type === 'baja_servicios') return serviceLabels ? `Baja de servicios · ${serviceLabels}` : 'Baja de servicios';
     if ((gestion.type || '') !== 'baja') return '';
-    return `${isTotalBajaGestion(gestion) ? 'Todas las clases' : 'Plaza concreta'}${gestion.serviceSelectionVersion === 1 ? ` · Servicios: ${gestion.cancelledServicesLabel || 'ninguno'}` : ''}`;
+    const sourceLine = getGestionSourceClassLine(gestion);
+    const classes = isTotalBajaGestion(gestion) || (!gestion.sourceClassId && !sourceLine)
+      ? 'Todas las clases' : sourceLine ? `Plaza de ${sourceLine}` : 'Plaza de clases';
+    const date = gestion.bajaClassEndDate || gestion.scheduledClassEndDate;
+    return [describeCancellation({ classes, services: serviceLabels ? [serviceLabels] : [] }),
+      date && `Última fecha en clase · ${formatDateSpanish(date)}`].filter(Boolean).join('\n');
   };
 
   const getGestionClassLine = (gestion = {}) => {
@@ -6828,7 +6824,7 @@ Esto NO ejecuta cambios en clases. Solo deja el trámite listo para poder ejecut
           ...(extraConfig.key === 'mitoverso' && gestionData.mitoversoContract ? { mitoversoMonthlyFee: gestionData.mitoversoContract.monthlyFee, mitoversoContractVersion: gestionData.mitoversoContract.version, mitoversoContractSha256: gestionData.mitoversoContract.sha256, mitoversoContractGestionId: gestionId } : {}),
           ...(extraConfig.key === 'mitobox' ? { mitoboxMonthlyFee: gestionData.mitoboxContract.monthlyFee, mitoboxContractVersion: gestionData.mitoboxContract.version, mitoboxContractSha256: gestionData.mitoboxContract.sha256, mitoboxContractGestionId: gestionId } : {}),
           ...(extraConfig.key === 'mitolocker' ? mitolockerPatch(extraConfig.mode) : {}),
-          ...(lockerContract ? { mitolockerContractGestionId: gestionId, mitolockerContractVersion: lockerContract.version, mitolockerContractSha256: lockerContract.sha256 } : {}),
+          ...(lockerContract ? { mitolockerInventoryId: gestionId, mitolockerContractGestionId: gestionId, mitolockerContractVersion: lockerContract.version, mitolockerContractSha256: lockerContract.sha256 } : {}),
           [`${extraConfig.key}ActivatedAt`]: studentInfo?.[`${extraConfig.key}ActivatedAt`] || nowIso,
           [`${extraConfig.key}ActivatedBy`]: user?.email || 'admin',
           [`${extraConfig.key}SourceGestionId`]: gestionId
@@ -6855,6 +6851,9 @@ Esto NO ejecuta cambios en clases. Solo deja el trámite listo para poder ejecut
             if (saved.mitolockerMode === 'exclusivo' && !isGestionTadosiDone(saved)) throw new Error('Prepara la cuota en Tadosi antes de activar Mitolocker Exclusivo.');
             transaction.update(studentRef, updatePayload);
             transaction.update(gestionRef, { ...activation, status: 'completado' });
+            transaction.set(doc(db, 'artifacts', appId, 'roleData', 'mitolockerInventory', 'entries', gestionId), {
+              studentId, instrument: String(saved.mitolockerContract.instrument || ''), updatedAt: nowIso
+            }, { merge: true });
           });
         } else {
           await updateDoc(studentRef, updatePayload);
@@ -7448,6 +7447,15 @@ Tickets libres: ${recoveryTicketStats.free}`);
             return { ok: false, cancelled: true, message: 'Fecha efectiva no seleccionada.' };
           }
           const scheduledStartDate = getScheduledClassStartAfterEndDate(scheduledEndDate);
+          const targetSnapshot = await getDocFromServer(doc(db, targetClass.refPath));
+          const currentTarget = { ...targetClass, ...targetSnapshot.data() };
+          if (!targetSnapshot.exists() || isPunctualClass(currentTarget)
+            || (gestionData.changeKind === 'private_to_group' && Number(currentTarget.capacity) <= 1)
+            || !getClassStudentPlanningData(currentTarget, false, todayStr).some(entry => entry.isActive)
+            || !getClassStudentPlanningData(currentTarget, false, scheduledStartDate).some(entry => entry.isActive)
+            || getCommercialFreeSpots(currentTarget) <= 0) {
+            return fail('La clase de destino debe estar en funcionamiento, continuar activa en la fecha del cambio y tener una plaza libre.');
+          }
 
           if (isStudentInMaintenance(studentId, scheduledStartDate)) {
             const activeMaintenance = getActiveStudentMaintenancePeriod(studentId, scheduledStartDate);
@@ -7503,7 +7511,7 @@ ${sourceClassLine || gestionData.sourceClassId || 'No indicada'}`);
             isRecovery: false,
             recoveryDate: null
           };
-          const updatedTargetStudents = [...(targetClass.students || []).filter(s => s.id !== studentId), newStudentPayload];
+          const updatedTargetStudents = [...(currentTarget.students || []).filter(s => s.id !== studentId), newStudentPayload];
           await updateDoc(doc(db, targetClass.refPath), {
             ...withClassStudentIndex(updatedTargetStudents),
             ...getFormationActivationPatch(targetClass, updatedTargetStudents)
@@ -7603,7 +7611,7 @@ ${sourceClassLine || gestionData.sourceClassId || 'No indicada'}`);
   };
 
   const executeAllReadyGestiones = async () => {
-    const readyGestionesBase = pendingGestiones.filter(g => g.type !== 'incidencia_ticket_asistencia' && isGestionReadyForExecution(g));
+    const readyGestionesBase = pendingGestiones.filter(g => !['incidencia_ticket_asistencia', 'seguimiento_rentabilidad'].includes(g.type) && isGestionReadyForExecution(g));
     const blockedGestiones = pendingGestiones.filter(g => !isGestionReadyForExecution(g));
     const legacyMaintenanceGestiones = readyGestionesBase.filter(g =>
       g.type === 'mantenimiento' && getMaintenancePeriodFromGestion(g).isLegacyMissingDuration
@@ -10933,12 +10941,19 @@ Coordinación Los Mitos.`
   };
 
   const handleCreateGlobalClass = async () => {
+    if (savingNewClass) return;
     if (!newClassData.teacher || !newClassData.subject || !newClassData.capacity || !newClassData.sede || !newClassData.sala) {
       return alert("El profesor, el instrumento, la sede, la sala y el aforo son obligatorios.");
     }
     if (!newClassData.isRecurring && !newClassData.specificDate) {
       return alert("Para una clase puntual, debes elegir una fecha.");
     }
+    const capacity = Number(newClassData.capacity);
+    if (!Number.isInteger(capacity) || capacity < 1) return alert('Indica un aforo válido.');
+    const selectedIds = newClassData.isRecurring ? [] : [...new Set(newClassData.punctualStudentIds || [])];
+    const punctualStudents = selectedIds.map(id => students.find(student => student.id === id && student.globalStatus !== 'baja'));
+    if (punctualStudents.some(student => !student)) return alert('Hay alumnos seleccionados que ya no están activos.');
+    if (punctualStudents.length > capacity) return alert('La lista de alumnos supera el aforo de la clase puntual.');
     const selectedCenter = getCenterForValue(newClassData.centerId || newClassData.sede);
     const selectedRoom = findRoomByValue(selectedCenter, newClassData.roomId || newClassData.sala);
     if (!selectedCenter || selectedCenter.status !== 'active' || !selectedRoom || selectedRoom.active === false) {
@@ -10946,7 +10961,7 @@ Coordinación Los Mitos.`
     }
 
     const officialTeacherName = getOfficialTeacherName(newClassData.teacher, cleanTeacherDisplayName(newClassData.teacher));
-    const dayKey = newClassData.isRecurring ? parseInt(newClassData.dayOfWeek) : new Date(newClassData.specificDate).getDay();
+    const dayKey = newClassData.isRecurring ? parseInt(newClassData.dayOfWeek) : getLocalDayOfWeek(newClassData.specificDate);
     const classTime = newClassData.time;
     const classEndTime = getClassEndTime(classTime, newClassData.duration);
     
@@ -10959,19 +10974,15 @@ Coordinación Los Mitos.`
     }
 
     // --- 2. Aviso de Solapamiento Físico de Sala ---
-    const collidingClasses = operationalClasses.filter(c => {
-      if (!isSameCenter(c.centerId || c.sede, newClassData.centerId || newClassData.sede)) return false;
-      if (!isSameRoom(newClassData.centerId || newClassData.sede, c.roomId || c.sala, newClassData.roomId || newClassData.sala)) return false;
-      if (!doClassTimeRangesOverlap(c, newClassData)) return false;
-
-      if (newClassData.isRecurring) {
-        if (!isPunctualClass(c) && Number(c.dayOfWeek) === Number(dayKey)) return true;
-        if (isPunctualClass(c) && c.date && new Date(`${c.date}T00:00:00`).getDay() === dayKey) return true; 
-      } else {
-        if (!isPunctualClass(c) && Number(c.dayOfWeek) === Number(dayKey)) return true;
-        if (isPunctualClass(c) && c.date === newClassData.specificDate) return true;
-      }
-      return false;
+    const collidingClasses = allClasses.filter(original => {
+      const sessionDate = newClassData.isRecurring ? todayStr : newClassData.specificDate;
+      const c = newClassData.isRecurring ? original : getEffectiveClassForDate(original, sessionDate);
+      const checkDate = getRoomCollisionDate(c, newClassData, todayStr);
+      return checkDate && isSameCenter(c.centerId || c.sede, newClassData.centerId || newClassData.sede)
+        && isSameRoom(newClassData.centerId || newClassData.sede, c.roomId || c.sala, newClassData.roomId || newClassData.sala)
+        && doClassTimeRangesOverlap(c, newClassData)
+        && (newClassData.isRecurring && !isPunctualClass(c) || !(c.cancelledDates || []).includes(checkDate))
+        && getClassStudentPlanningData(c, false, checkDate).some(student => student.isActive);
     });
 
     if (collidingClasses.length > 0) {
@@ -11004,12 +11015,18 @@ Coordinación Los Mitos.`
       whatsappGroupUrl: ''
     };
 
+    setSavingNewClass(true);
     try {
       const classId = Date.now().toString();
       const newLocation = getLocationIdentity(newClassData.centerId || newClassData.sede, newClassData.roomId || newClassData.sala);
+      const { punctualStudentIds: _selectedIds, ...classData } = newClassData;
+      const roster = punctualStudents.map(student => ({
+        id: student.id, name: student.useAlias && student.alias ? student.alias : student.name || 'Alumno',
+        email: student.email || '', status: 'present'
+      }));
 
       await setDoc(doc(db, 'artifacts', appId, 'users', targetUid, 'recurringClasses', classId), {
-        ...newClassData,
+        ...classData,
         ...newLocation,
         teacher: officialTeacherName,
         authorizedTeacherKeys: [normalizeTeacherKey(officialTeacherName)],
@@ -11017,8 +11034,7 @@ Coordinación Los Mitos.`
         ...baseWebConfig,
         cuotaBase: Number(newClassData.cuotaBase) || 0, // 👈 Cuota para Informes
         id: classId,
-        students: [],
-        studentIds: [],
+        ...withClassStudentIndex(roster),
         exceptions: {},
         cancelledDates: [],
         dayOfWeek: dayKey,
@@ -11027,11 +11043,14 @@ Coordinación Los Mitos.`
       alert(`✅ Clase ${newClassData.isRecurring ? 'RECURRENTE' : 'PUNTUAL'} de ${newClassData.subject} asignada a ${officialTeacherName} correctamente.`);
 
       setCreateClassModal(false);
+      setPunctualStudentSearch('');
       const defaultCenter = activeCenters[0];
       const defaultRoom = (defaultCenter?.rooms || []).find(room => room.active !== false);
       setNewClassData({ isRecurring: true, specificDate: new Date().toISOString().split('T')[0], dayOfWeek: '1', time: '17:00', sede: defaultCenter?.name || 'Tarragona', sala: defaultRoom?.name || 'Sala 1', centerId: defaultCenter?.id || 'tarragona', roomId: defaultRoom?.id || 'sala-1', teacher: '', subject: '', capacity: '', duration: 60, cuotaBase: 60, notes: '' });
     } catch (e) {
       alert("Error al crear la clase.");
+    } finally {
+      setSavingNewClass(false);
     }
   };
 
@@ -11169,7 +11188,7 @@ Coordinación Los Mitos.`
   const resolvedTeacherRequests = teacherTasks.filter(task =>
     (task.type === 'admin_request' || isTeacherAdminAssignment(task)) && !isOpenTeacherTaskStatus(task.status || 'pendiente')
   );
-  const readyPendingGestiones = pendingGestiones.filter(g => g.type !== 'incidencia_ticket_asistencia' && isGestionReadyForExecution(g));
+  const readyPendingGestiones = pendingGestiones.filter(g => !['incidencia_ticket_asistencia', 'seguimiento_rentabilidad'].includes(g.type) && isGestionReadyForExecution(g));
   const blockedByTadosiGestiones = pendingGestiones.filter(g => !isGestionReadyForExecution(g));
   const totalPendingInbox = pendingGestiones.length + pendingTeacherPanelTasks.length + scheduledGestionesProgramadas.length;
   const unreadWorkshopRegistrations = workshopRegistrations.filter(registration => !registration.adminSeenAt);
@@ -11399,6 +11418,70 @@ Coordinación Los Mitos.`
       .filter(isArchitectPlanningStudent)
       .map(studentEntry => buildArchitectStudentPlanningRow(studentEntry, clase, projected, referenceDate));
   };
+
+  const profitabilityFollowups = useMemo(() => {
+    if (loading || !studentsLoaded || !classesLoaded || !settingsLoaded || Object.keys(startupLoadErrors).length) return [];
+    const scheduledCancellations = new Set(gestiones.filter(gestion => gestion.type === 'baja'
+      && gestion.status === 'completado' && gestion.executionMode === 'scheduled' && !gestion.consolidatedAt).map(gestion => gestion.id));
+    const endDateFor = entry => {
+      if (!['baja_total', 'baja_parcial'].includes(entry.scheduledEndReason) || !scheduledCancellations.has(entry.scheduledGestionId)) return '';
+      return getScheduledClassStartAfterEndDate(getStudentClassEndDate(entry));
+    };
+    const studentById = new Map(students.map(student => [student.id, student]));
+    return getProfitabilityFollowups(recurringClassesOnly, {
+      today: todayStr,
+      endDateFor,
+      membersFor: (clase, date) => (clase.students || []).filter(entry =>
+        isFixedClassStudent(entry) && isStudentClassActiveOnDate(entry, studentById.get(entry.id), date)
+        && studentById.get(entry.id)?.globalStatus !== 'baja' && !isStudentInMaintenance(entry.id, date)
+      ).map(entry => ({ id: entry.id, name: studentById.get(entry.id)?.name || entry.name || 'Alumno' })),
+      estimate: (clase, date, after) => {
+        // Compara el mismo periodo y las mismas condiciones con y sin las salidas de ese día.
+        const snapshot = after ? clase : {
+          ...clase,
+          students: (clase.students || []).map(entry => endDateFor(entry) === date ? { ...entry, classEndDate: date } : entry)
+        };
+        const periodStart = getMonthStartStringFromDate(date);
+        const periodEnd = addDaysToLocalDateString(getNextMonthStartString(periodStart), -1);
+        return buildBusinessIntelligence({
+          classesSnapshot: [snapshot],
+          studentsSnapshot: students,
+          maintenanceSnapshot: maintenancePeriods,
+          referenceDate: date, periodStart, periodEnd
+        }).clasesRentabilidad[0];
+      }
+    });
+  }, [loading, studentsLoaded, classesLoaded, settingsLoaded, startupLoadErrors, recurringClassesOnly, students, maintenancePeriods, temporaryRelocations, temporaryClassChanges, gestiones, todayStr, settings, officialTeacherNameMap]);
+
+  useEffect(() => {
+    for (const { id, date, margin, clase, members } of profitabilityFollowups) {
+      const taskRef = doc(db, 'artifacts', appId, 'gestiones', id);
+      const notesRef = doc(db, 'artifacts', appId, 'gestionPrivateNotes', id);
+      const classLine = formatClassLine(clase);
+      const amount = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(margin);
+      const details = [
+        classLine,
+        `Previsión desde el ${formatDateSpanish(date)} · resultado mensual de la clase ${amount}.`,
+        'Contacta con los alumnos que conservan plaza y revisa opciones para mantener la clase en positivo.',
+        ...members.map(member => `· ${member.name}`)
+      ].join('\n');
+      runTransaction(db, async tx => {
+        const [taskSnap, noteSnap] = await Promise.all([tx.get(taskRef), tx.get(notesRef)]);
+        const previous = taskSnap.data();
+        const previousNote = noteSnap.data();
+        if (previous && previous.status !== 'pendiente' && previousNote?.lossEffectiveDate === date) return;
+        if (previous?.status === 'pendiente' && previousNote?.details === details) return;
+        const now = new Date().toISOString();
+        tx.set(taskRef, {
+          type: 'seguimiento_rentabilidad', source: 'class_margin_followup', title: 'Contactar por previsión de clase en negativo',
+          studentName: classLine, studentEmail: '', studentId: null, studentVisible: false, details: '', hasPrivateDetails: true,
+          status: 'pendiente', date: previous?.status === 'pendiente' ? previous.date : now, updatedAt: now
+        });
+        tx.set(notesRef, { gestionId: id, classRefPath: clase.refPath, lossEffectiveDate: date, projectedMargin: margin,
+          contactStudentIds: members.map(member => member.id), details, updatedAt: now });
+      }).catch(error => console.error('No se pudo registrar el seguimiento de rentabilidad:', error));
+    }
+  }, [db, appId, profitabilityFollowups]);
 
   const getGestionClassReferenceIds = (gestion = {}) => [
     gestion.classId,
@@ -12143,6 +12226,38 @@ Coordinación Los Mitos.`
     evaluation.teacherName || evaluation.teacher || evaluation.teacherDisplayName || evaluation.profesor || 'Sin profesor'
   ).trim() || 'Sin profesor';
 
+  const getEvaluationTeacherKey = name => normalizeTeacherKey(getOfficialTeacherName(name, name));
+  const getEvaluationStamp = evaluation => {
+    const value = evaluation.createdAt || evaluation.date || evaluation.submittedAt;
+    return (value?.toMillis?.() ?? new Date(value || 0).getTime()) || 0;
+  };
+  const latestEvaluationByTeacher = new Map();
+  for (const evaluation of teacherEvaluations) {
+    const key = getEvaluationTeacherKey(getEvaluationTeacherName(evaluation));
+    latestEvaluationByTeacher.set(key, Math.max(latestEvaluationByTeacher.get(key) || 0, getEvaluationStamp(evaluation)));
+  }
+  const legacyEvaluationStamp = getEvaluationStamp({ date: teacherEvaluationReadState.teacherEvaluationsSeenAt });
+  const unreadTeacherEvaluationKeys = new Set(teacherEvaluationReadStateLoaded
+    ? [...latestEvaluationByTeacher].filter(([key, stamp]) => stamp > Math.max(legacyEvaluationStamp, teacherEvaluationReadState.teacherEvaluationsSeenByTeacher?.[key] || 0)).map(([key]) => key)
+    : []);
+  const markTeacherEvaluationsReviewed = async (name, evaluations) => {
+    if (!user?.uid || !evaluations.length) return;
+    const key = getEvaluationTeacherKey(name);
+    const stamp = Math.max(...evaluations.map(getEvaluationStamp));
+    const ref = doc(db, 'artifacts', appId, 'adminUiState', user.uid);
+    try {
+      await runTransaction(db, async tx => {
+        const snap = await tx.get(ref);
+        if (stamp > (snap.data()?.teacherEvaluationsSeenByTeacher?.[key] || 0)) {
+          tx.set(ref, { teacherEvaluationsSeenByTeacher: { [key]: stamp } }, { merge: true });
+        }
+      });
+    } catch (error) {
+      console.warn('Error al registrar la revisión de evaluaciones:', error);
+      alert('No se pudieron marcar las evaluaciones como revisadas. Vuelve a intentarlo.');
+    }
+  };
+
   const getEvaluationRatings = (evaluation = {}) => evaluation.ratings || evaluation.scores || {};
 
   const getEvaluationOverallAverage = (evaluation = {}) => {
@@ -12596,9 +12711,9 @@ Coordinación Los Mitos.`
     };
 
     const sortedEvaluations = [...filteredTeacherEvaluations].sort((a, b) => {
-      const teacherCompare = getEvaluationTeacherName(a).localeCompare(getEvaluationTeacherName(b), 'es');
+      const teacherCompare = getEvaluationTeacherKey(getEvaluationTeacherName(a)).localeCompare(getEvaluationTeacherKey(getEvaluationTeacherName(b)), 'es');
       if (teacherCompare !== 0) return teacherCompare;
-      return new Date(b.createdAt || b.date || 0) - new Date(a.createdAt || a.date || 0);
+      return getEvaluationStamp(b) - getEvaluationStamp(a);
     });
 
     const generatedAt = new Date().toLocaleString('es-ES');
@@ -12614,7 +12729,14 @@ Coordinación Los Mitos.`
       ''
     ];
 
+    let lastTeacherKey = '';
     sortedEvaluations.forEach((evaluation, index) => {
+      const teacherName = getEvaluationTeacherName(evaluation);
+      const teacherKey = getEvaluationTeacherKey(teacherName);
+      if (teacherKey !== lastTeacherKey) {
+        lines.push('', `PROFESOR/A · ${getOfficialTeacherName(teacherName, teacherName)}`, '');
+        lastTeacherKey = teacherKey;
+      }
       const ratings = getEvaluationRatings(evaluation);
       const comments = getEvaluationComments(evaluation);
       const average = getEvaluationOverallAverage(evaluation);
@@ -13949,11 +14071,15 @@ ${valueOrDash(comments.privateNote)}`,
 
   const CreateClassModalOverlay = () => {
     if (!createClassModal) return null;
+    const invitedIds = newClassData.punctualStudentIds || [];
+    const rosterMatches = students.filter(student => student.globalStatus !== 'baja'
+      && !invitedIds.includes(student.id)
+      && `${student.name || ''} ${student.alias || ''} ${student.email || ''}`.toLowerCase().includes(punctualStudentSearch.trim().toLowerCase()));
     return (
-      <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto">
-        <div className="bg-white rounded-3xl max-w-xl w-full p-8 shadow-2xl relative my-8">
-          <button onClick={() => setCreateClassModal(false)} className="absolute top-4 right-4 text-zinc-400 hover:text-black bg-zinc-100 p-2 rounded-full"><X className="w-5 h-5"/></button>
-          <h2 className="text-xl font-black uppercase tracking-tight mb-6 flex items-center gap-2"><BookOpen className="text-indigo-600"/> Crear Clase Oficial</h2>
+      <div className="fixed inset-0 bg-black/80 z-[100] flex items-start sm:items-center justify-center p-3 sm:p-4 backdrop-blur-sm">
+        <div role="dialog" aria-modal="true" aria-labelledby="create-class-title" className="bg-white rounded-3xl max-w-xl w-full max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain p-4 sm:p-8 shadow-2xl relative">
+          <button aria-label="Cerrar creación de clase" onClick={() => { setCreateClassModal(false); setPunctualStudentSearch(''); setNewClassData(previous => ({ ...previous, punctualStudentIds: [] })); }} className="absolute top-4 right-4 text-zinc-400 hover:text-black bg-zinc-100 p-2 rounded-full"><X className="w-5 h-5"/></button>
+          <h2 id="create-class-title" className="text-xl font-black uppercase tracking-tight mb-6 pr-10 flex items-center gap-2"><BookOpen className="text-indigo-600"/> Crear Clase Oficial</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
             <div>
               <label className="text-[10px] font-black uppercase text-zinc-500 mb-1 block">Profesor asignado *</label>
@@ -14031,8 +14157,21 @@ ${valueOrDash(comments.privateNote)}`,
              </p>
            </div>
           )}
-          <button onClick={handleCreateGlobalClass} className="w-full bg-black text-white py-4 rounded-xl font-black uppercase text-xs tracking-widest hover:bg-zinc-800 transition-colors">
-            {newClassData.isRecurring ? 'Registrar Clase Oficial' : 'Programar Clase Extraordinaria'}
+          {!newClassData.isRecurring && <fieldset className="rounded-2xl border border-zinc-200 p-3 mb-4 space-y-3">
+            <legend className="font-bold px-1">Alumnos de esta sesión</legend>
+            <p className="text-xs text-zinc-600">{invitedIds.length} seleccionados{Number(newClassData.capacity) > 0 ? ` de ${newClassData.capacity} plazas` : ''}</p>
+            {invitedIds.map(id => <button key={id} type="button" className="mr-2 mb-1 px-2 py-1 bg-indigo-50 text-indigo-900 rounded" onClick={() => setNewClassData(previous => ({ ...previous, punctualStudentIds: (previous.punctualStudentIds || []).filter(value => value !== id) }))}>
+              Quitar {students.find(student => student.id === id)?.name || 'alumno'}
+            </button>)}
+            <input aria-label="Buscar alumnos en CRM" value={punctualStudentSearch} onChange={event => setPunctualStudentSearch(event.target.value)} placeholder="Buscar por nombre, alias o correo" className="w-full border rounded-xl p-3" />
+            {punctualStudentSearch.trim() && <div className="max-h-36 overflow-y-auto">
+              {rosterMatches.length ? rosterMatches.slice(0, 20).map(student => <button key={student.id} type="button" disabled={Number(newClassData.capacity) > 0 && invitedIds.length >= Number(newClassData.capacity)} className="block w-full text-left px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40" onClick={() => setNewClassData(previous => ({ ...previous, punctualStudentIds: [...(previous.punctualStudentIds || []), student.id] }))}>
+                Añadir {student.name}{student.alias ? ` · ${student.alias}` : ''} <span className="text-xs text-zinc-600">{student.email}</span>
+              </button>) : <p className="text-xs text-zinc-600">No hay alumnos que coincidan.</p>}
+            </div>}
+          </fieldset>}
+          <button onClick={handleCreateGlobalClass} disabled={savingNewClass} className="w-full bg-black text-white py-4 rounded-xl font-black uppercase text-xs tracking-widest hover:bg-zinc-800 transition-colors disabled:opacity-50">
+            {savingNewClass ? 'Guardando…' : newClassData.isRecurring ? 'Registrar Clase Oficial' : 'Programar Clase Extraordinaria'}
           </button>
         </div>
       </div>
@@ -14051,8 +14190,9 @@ ${valueOrDash(comments.privateNote)}`,
     const availableClasses = targetInstrument && sourceClass ? recurringClassesOnly.filter(c =>
       c.refPath !== sourceClass.refPath
       && c.subject === targetInstrument
+      && getClassStudentPlanningData(c, false, todayStr).some(entry => entry.isActive)
       && getCommercialFreeSpots(c) > 0
-    ) : [];
+    ).sort(compareClassOptions) : [];
     return (
       <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in overflow-y-auto">
         <div className="bg-white rounded-3xl max-w-md w-full p-8 shadow-2xl relative my-8">
@@ -14943,7 +15083,10 @@ ${startDateWarning}
                               </div>
                             )}
                           </div>
-      <p className="text-sm text-zinc-500 mt-3">Solicitado: {formatDateSpanish(g.date)}</p>
+      <p className="text-sm text-zinc-500 mt-3">
+        {g.type === 'aviso_ausencia' ? `Aviso enviado el ${formatSchoolTimestamp(g.notifiedAt || g.date) || 'día sin fecha registrada'}` : `Solicitado: ${formatDateSpanish(g.date)}`}
+      </p>
+      {g.type === 'aviso_ausencia' && g.absenceDate && <p className="text-sm text-zinc-500">Clase del {formatDateSpanish(g.absenceDate)}{g.absenceTime ? ` a las ${g.absenceTime}` : ''}</p>}
       <section className="inbox-workflow-summary">
                             <span className={`px-2 py-1 rounded border text-[10px] font-black uppercase tracking-widest ${getGestionTypeBadgeClass(g)}`}>
                               {getGestionTypeLabel(g.type || 'tarea')}
@@ -14994,11 +15137,11 @@ ${startDateWarning}
                               </> : <p>Esta solicitud no incluye contrato. Rechaza la solicitud antigua y pide al alumno que la envíe de nuevo desde Extras.</p>}
                             </div>}
                             {bajaScopeLabel && (
-                              <div className={`mt-2 inline-flex px-2 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest ${isTotalBajaGestion(g) ? 'bg-red-100 text-red-700' : 'bg-rose-50 text-rose-700 border border-rose-100'}`}>
+                              <div className={`mt-2 whitespace-pre-line px-2 py-1 rounded-lg text-xs font-bold ${isTotalBajaGestion(g) ? 'bg-red-100 text-red-700' : 'bg-rose-50 text-rose-700 border border-rose-100'}`}>
                                 {bajaScopeLabel}
                               </div>
                             )}
-                            {g.targetMonth && <div className="text-[10px] font-bold text-amber-600 mt-1 uppercase">Para: {g.targetMonth}</div>}
+                            {g.type !== 'recuperacion' && g.targetMonth && <div className="text-[10px] font-bold text-amber-600 mt-1 uppercase">Para: {g.targetMonth}</div>}
                             {g.type === 'mantenimiento' && (() => {
                               const period = getMaintenancePeriodFromGestion(g);
                               if (period.isLegacyMissingDuration) {
@@ -15045,6 +15188,7 @@ ${startDateWarning}
 {g.adminNotes || g.resolutionNotes || g.resolutionSummary ? <p className="mt-3 whitespace-pre-wrap">{g.adminNotes || g.resolutionNotes || g.resolutionSummary}</p> : null}
 </section><div className="inbox-detail-actions">
                             <div className="flex flex-wrap gap-2">
+                              {isEditableStudentFollowup(g) && <button type="button" onClick={() => setManualStudentEdit(g.id)} className="rounded-xl border px-3 py-2 text-xs font-bold">Editar tarea</button>}
                               {gestionRequiresTadosi(g) && (
                                 <button
                                   onClick={() => markGestionTadosiDone(g)}
@@ -15061,7 +15205,7 @@ ${startDateWarning}
                                 className="p-2 bg-emerald-100 hover:bg-emerald-200 text-emerald-700 rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
                                 title={isGestionReadyForExecution(g) ? (getExtraServiceConfigForGestion(g)?.readyActionLabel || 'Ejecutar ahora') : 'Primero marca Tadosi hecho'}
                               >
-                                  <Check className="w-4 h-4"/> {g.type === 'incidencia_ticket_asistencia' ? 'Marcar como revisada' : getExtraServiceConfigForGestion(g)?.readyActionLabel || 'Ejecutar ahora'}
+                                  <Check className="w-4 h-4"/> {g.type === 'incidencia_ticket_asistencia' ? 'Marcar como revisada' : g.type === 'seguimiento_rentabilidad' ? 'Marcar contacto gestionado' : getExtraServiceConfigForGestion(g)?.readyActionLabel || 'Ejecutar ahora'}
                               </button>
                               <button onClick={() => updateGestionStatus(g.id, 'rechazado', g)} className="p-2 bg-red-100 hover:bg-red-200 text-red-700 rounded-lg transition-colors" title="Rechazar"><X className="w-4 h-4"/> Rechazar</button>
                             </div>
@@ -15114,6 +15258,12 @@ ${startDateWarning}
       {editWebModal && <StableModalRenderer key={`edit-web-${editWebModal.refPath}`} render={EditWebModalOverlay} />}
       {editClassModal && <StableModalRenderer key={`edit-class-${editClassModal.id || 'open'}`} render={EditClassModalOverlay} />}
       {createClassModal && <StableModalRenderer key="create-class" render={CreateClassModalOverlay} />}
+      {manualStudentEdit && <AdminStudentFollowupEditor key={manualStudentEdit} gestionId={manualStudentEdit} db={db} appId={appId} editorEmail={user?.email}
+        onClose={() => setManualStudentEdit(null)} onSaved={() => {
+          setManualStudentEdit(null);
+          setInboxSelectedId(null);
+          setGestionDetailsModal(null);
+        }}/>}
       <ManualTaskModalOverlay
         open={manualTaskModal}
         onClose={() => setManualTaskModal(false)}
@@ -15154,16 +15304,18 @@ ${startDateWarning}
           <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-8 shadow-2xl relative my-4 max-h-[calc(100vh-2rem)] overflow-y-auto">
             <button type="button" onClick={() => setGestionDetailsModal(null)} className="absolute top-4 right-4 p-2 bg-zinc-100 text-zinc-500 rounded-full hover:text-black"><X className="w-5 h-5"/></button>
             <div className="flex items-start gap-3 mb-6 pr-10"><div className="p-3 bg-zinc-100 rounded-2xl"><FileText className="w-6 h-6"/></div><div><p className="text-[10px] font-black uppercase tracking-widest text-zinc-400">Detalle completo del trámite</p><h2 className="text-xl font-black uppercase tracking-tight mt-1">{gestionDetailsModal.title || getGestionTypeLabel(gestionDetailsModal.type)}</h2></div></div>
+            {isEditableStudentFollowup(gestionDetailsModal) && <button type="button" onClick={() => setManualStudentEdit(gestionDetailsModal.id)} className="mb-4 rounded-xl border px-3 py-2 text-xs font-bold">Editar tarea</button>}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
               {[
                 ['Alumno', gestionDetailsModal.studentName],
                 ['Correo', gestionDetailsModal.studentEmail],
                 ['Tipo', getGestionTypeLabel(gestionDetailsModal.type || 'tarea')],
                 ['Estado', gestionDetailsModal.status],
-                ['Solicitado', gestionDetailsModal.date ? new Date(gestionDetailsModal.date).toLocaleString('es-ES') : ''],
+                ['Solicitado', formatSchoolTimestamp(gestionDetailsModal.notifiedAt || gestionDetailsModal.date)],
+                ['Clase del aviso', gestionDetailsModal.absenceDate ? [formatDateSpanish(gestionDetailsModal.absenceDate), gestionDetailsModal.absenceTime].filter(Boolean).join(' · ') : ''],
                 ['Resuelto', gestionDetailsModal.resolvedAt || gestionDetailsModal.completedAt ? new Date(gestionDetailsModal.resolvedAt || gestionDetailsModal.completedAt).toLocaleString('es-ES') : ''],
                 ['Resuelto por', gestionDetailsModal.resolvedBy || gestionDetailsModal.completedBy || ''],
-                ['Mes objetivo', gestionDetailsModal.targetMonth || ''],
+                ['Mes objetivo', gestionDetailsModal.type !== 'recuperacion' ? gestionDetailsModal.targetMonth || '' : ''],
                 ['Profesor', gestionDetailsModal.requestedTeacher || gestionDetailsModal.sourceTeacher || ''],
                 ['Ticket', gestionDetailsModal.ticketId || ''],
                 ['Fecha recuperación', gestionDetailsModal.recoveryDate ? formatDateSpanish(gestionDetailsModal.recoveryDate) : ''],
@@ -15172,6 +15324,7 @@ ${startDateWarning}
                 <div key={label} className="bg-zinc-50 border border-zinc-100 rounded-xl p-3"><p className="text-[9px] font-black uppercase tracking-widest text-zinc-400">{label}</p><p className="text-sm font-bold text-slate-800 mt-1 break-words">{String(value)}</p></div>
               ))}
             </div>
+            {['baja', 'baja_servicios'].includes(gestionDetailsModal.type) && <p className="mb-4 whitespace-pre-line rounded-xl bg-rose-50 p-3 text-sm font-bold text-rose-800">{getBajaScopeLabel(gestionDetailsModal)}</p>}
             {(gestionDetailsModal.sourceClassLine || gestionDetailsModal.requestedClassLine) && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">{gestionDetailsModal.sourceClassLine && <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-4"><p className="text-[9px] font-black uppercase tracking-widest text-indigo-500">Clase de origen</p><p className="text-sm font-bold text-indigo-950 mt-1 whitespace-pre-wrap">{gestionDetailsModal.sourceClassLine}</p></div>}{gestionDetailsModal.requestedClassLine && <div className="bg-emerald-50 border border-emerald-100 rounded-xl p-4"><p className="text-[9px] font-black uppercase tracking-widest text-emerald-600">Clase solicitada</p><p className="text-sm font-bold text-emerald-950 mt-1 whitespace-pre-wrap">{gestionDetailsModal.requestedClassLine}</p></div>}</div>}
             <div className="bg-white border-2 border-zinc-200 rounded-2xl p-5"><p className="text-[10px] font-black uppercase tracking-widest text-zinc-400 mb-2">Solicitud completa</p><p className="text-sm font-medium text-slate-700 leading-relaxed whitespace-pre-wrap">{gestionDetailsModal.details || 'Sin observaciones añadidas.'}</p></div>
             {gestionDetailsModal.rejectionReason && <div className="mt-4 bg-red-50 border border-red-100 rounded-2xl p-4"><p className="text-[10px] font-black uppercase tracking-widest text-red-500 mb-1">Motivo del rechazo</p><p className="text-sm font-bold text-red-900 whitespace-pre-wrap">{gestionDetailsModal.rejectionReason}</p></div>}
@@ -15219,7 +15372,7 @@ ${startDateWarning}
             { id: 'mitobox', icon: DoorOpen, label: 'Servicios', notificationCount: unreadMitoboxReservations.length }, 
             { id: 'classes', icon: BookOpen, label: 'Clases Globales' },
             { id: 'danger', icon: Search, label: 'Localizador clases' },
-            { id: 'teachers', icon: Calculator, label: 'Profesores', notificationCount: teacherEvaluationReadStateLoaded && latestTeacherEvaluationAt && String(latestTeacherEvaluationAt) > String(teacherEvaluationsSeenAt || '') ? 1 : 0 },
+            { id: 'teachers', icon: Calculator, label: 'Profesores', notificationCount: unreadTeacherEvaluationKeys.size },
             { id: 'announcements', icon: Megaphone, label: 'Tablón', notificationCount: unreadAnnouncementResponses.length },
             { id: 'workshops', icon: PartyPopper, label: 'Talleres', notificationCount: unreadWorkshopRegistrations.length },
             { id: 'gamification', icon: Trophy, label: 'Retos' },
@@ -15798,6 +15951,7 @@ ${startDateWarning}
                               <div className="bg-zinc-50 border border-zinc-100 rounded-xl p-3">
                                 <p className="text-[10px] font-black text-zinc-400 uppercase tracking-widest mb-1">Profesor</p>
                                 <p className="text-slate-800">{task.teacherName || 'Profesor'} · {task.teacherEmail || 'sin email'}</p>
+                                {task.createdAt && <p className="mt-1 text-zinc-500">Creada el {formatSchoolTimestamp(task.createdAt)}</p>}
                               </div>
                               {task.relatedClassLine && (
                                 <div className="bg-zinc-50 border border-zinc-100 rounded-xl p-3">
@@ -17016,7 +17170,7 @@ ${startDateWarning}
                       <div key={stat.name} className="bg-white rounded-2xl shadow-sm border border-zinc-200 overflow-hidden">
                         <div className="admin-teacher-evaluation-header p-4 border-b border-zinc-100 flex flex-col gap-3">
                           <div>
-                            <h3 className="font-black uppercase tracking-tight text-slate-900 text-lg flex items-center gap-2"><User className="w-5 h-5 text-black"/> {stat.name}</h3>
+                            <h3 className="font-black uppercase tracking-tight text-slate-900 text-lg flex items-center gap-2"><User className="w-5 h-5 text-black"/> {stat.name}{unreadTeacherEvaluationKeys.has(getEvaluationTeacherKey(stat.name)) && <span className="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0" role="img" aria-label="Evaluaciones nuevas"/>}</h3>
                             <p className="text-[10px] font-black uppercase tracking-widest text-zinc-400 mt-1">{stat.activeClassCount} clase(s) · {stat.activeStudentCount} alumno(s) con plaza</p>
                           </div>
                           <div className="flex items-center gap-2">
@@ -17075,7 +17229,10 @@ ${startDateWarning}
                             </div>
 
                             <div className="bg-zinc-50 border border-zinc-100 rounded-2xl p-3 text-xs font-bold text-zinc-500 leading-relaxed">
-                              El detalle completo de cada evaluación, incluidos comentarios, se consulta desde <strong className="text-slate-800">Exportar TXT</strong>. Así la tarjeta del profesor queda limpia aunque haya muchas respuestas.
+                              El detalle de las respuestas y sus comentarios está en <strong className="text-slate-800">Exportar TXT</strong>.
+                              {unreadTeacherEvaluationKeys.has(getEvaluationTeacherKey(stat.name))
+                                && stat.evaluations.some(evaluation => getEvaluationStamp(evaluation) === latestEvaluationByTeacher.get(getEvaluationTeacherKey(stat.name)))
+                                && <button type="button" className="block mt-2 text-slate-900 underline" onClick={() => markTeacherEvaluationsReviewed(stat.name, stat.evaluations)}>Marcar evaluaciones como revisadas</button>}
                             </div>
 
                           </div>

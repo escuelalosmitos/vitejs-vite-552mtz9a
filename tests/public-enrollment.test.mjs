@@ -75,6 +75,31 @@ test('fechas de inicio avanzan igual que el formulario y conservan las fechas fi
   assert.equal(getPublicFormStartDate('2026-10-01', 1, false, '2026-10-27'), '2026-10-01');
 });
 
+test('el formulario y el localizador saltan cierres consecutivos en el inicio previsto', () => {
+  const closedStartDates = ['2026-11-02', '2026-11-09'];
+  for (const [inicio, autoAdvanceStartDate] of [['2026-11-02', false], ['2026-10-05', true]]) {
+    const payload = { classes: [{ ...base, inicio, closedStartDates, autoAdvanceStartDate }] };
+    const locator = getPublicEnrollmentClasses(payload, '2026-10-27');
+    assert.equal(locator[0].inicio, '2026-11-16');
+    assert.deepEqual(locator, actualForm(payload));
+  }
+});
+
+test('el enlace conserva el ID público y el instrumento elegido sin copiar otros parámetros', () => {
+  const context = vm.createContext({ URL, URLSearchParams, location: { search: '' } });
+  for (const name of ['buildSharedSelectionUrl', 'getSharedSelection']) {
+    const node = ast.body.find(item => item.type === 'FunctionDeclaration' && item.id.name === name);
+    vm.runInContext(formSource.slice(...node.range), context);
+  }
+  const selected = { escuela: 'Reus', instrumento: 'Ukelele', selectionId: 'pub-abc', standardRate: true };
+  const link = new URL(context.buildSharedSelectionUrl('https://example.test/inscripcion/?extra=foo#summary', selected));
+  assert.equal(link.pathname, '/inscripcion/');
+  assert.equal(link.searchParams.has('extra'), false);
+  assert.equal(link.hash, '');
+  context.location.search = link.search;
+  assert.deepEqual(JSON.parse(JSON.stringify(context.getSharedSelection())), selected);
+});
+
 test('filtros cruzados y orden de horarios conservan grupos distintos y colocan domingo al final', () => {
   const classes = [base, { ...base, selectionId: 'second', plazas: 1 }, { ...base, selectionId: 'other-school', escuela: 'Tarragona' }, { ...base, selectionId: 'other-instrument', instrumento: 'Piano' }, { ...base, selectionId: 'sunday', dayNum: 0 }, { ...base, selectionId: 'tuesday', dayNum: 2 }];
   const filtered = filterPublicEnrollmentClasses(classes, { center: 'Reus', instrument: 'Guitarra', day: '1' });

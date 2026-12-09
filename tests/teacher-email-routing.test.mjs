@@ -168,6 +168,7 @@ function absenceSetup({ emails = configured, failFetch = false, late = false, al
     setIsSendingAbsence: value => { state.sending = value; }, setAbsenceModal: value => { state.modal = value; },
     isStudentInMaintenanceForDate: () => false, getStudentEntryId: entry => entry.id,
     formatDateSpanish: value => value, db: {}, appId: 'demo', APPS_SCRIPT_URL: 'test://script',
+    serverTimestamp: () => 'hora-del-servidor',
     doc: (_db, ...path) => path.join('/'), setDoc: async (path, data) => { writes.push({ path, data: plain(data) }); },
     runTransaction: async (_db, callback) => callback({ get: async () => ({ exists: () => true, data: () => context.absenceModal.clase }), set: (path, data) => { writes.push({ path, data: plain(data) }); } }),
     fetch: async (_url, options) => { if (failFetch) throw Error('sin red'); emailsSent.push(JSON.parse(options.body)); return {}; },

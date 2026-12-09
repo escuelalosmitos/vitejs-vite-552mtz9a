@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { getProfitabilityFollowups, getRoomCollisionDate, formatSchoolTimestamp } from '../src/components/schoolWorkflowUtils.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
@@ -177,4 +178,35 @@ test('Redes distingue plazas iniciadas y aperturas futuras con texto limpio y fe
   generate('future');
   assert.equal(context.mode, 'future');
   assert.equal(context.text, '');
+});
+test('un seguimiento de rentabilidad requiere una baja con pérdida, actividad y alumnos que se quedan', () => {
+  const sameId = { id: 'mismo-id', students: [{ end: '2027-01-11' }, { end: '2027-01-11' }] };
+  const classes = [
+    { ...sameId, refPath: 'teacher/a/classes/mismo-id', margin: -25, members: ['s'] },
+    { ...sameId, refPath: 'teacher/b/classes/mismo-id', margin: -50, members: ['otro'] },
+    { ...sameId, refPath: 'teacher/c/classes/mismo-id', margin: 0, members: ['c'] },
+    { ...sameId, refPath: 'teacher/d/classes/mismo-id', margin: -25, members: [] },
+    { ...sameId, refPath: 'teacher/e/classes/mismo-id', margin: -25, previousMargin: -10, members: ['e'] }
+  ];
+  const results = getProfitabilityFollowups(classes, {
+    today: '2026-12-09', endDateFor: entry => entry.end,
+    estimate: (clase, _date, after) => ({ isClassOperative: true, beneficio: after ? clase.margin : clase.previousMargin || 0 }),
+    membersFor: clase => clase.members
+  });
+  assert.equal(results.length, 2);
+  assert.notEqual(results[0].id, results[1].id);
+  assert.deepEqual(results.map(({ date, margin, members }) => ({ date, margin, members })), [
+    { date: '2027-01-11', margin: -25, members: ['s'] },
+    { date: '2027-01-11', margin: -50, members: ['otro'] }
+  ]);
+});
+
+test('la sala comprueba la fecha real de una puntual y la hora del aviso se convierte a Madrid', () => {
+  const weekly = { isRecurring: true, dayOfWeek: 3 };
+  const punctual = { isRecurring: false, specificDate: '2026-12-16' };
+  assert.equal(getRoomCollisionDate(weekly, punctual, '2026-12-09'), '2026-12-16');
+  assert.equal(getRoomCollisionDate({ isRecurring: false, date: '2026-12-09' }, punctual, '2026-12-09'), '');
+  assert.equal(getRoomCollisionDate({ isRecurring: false, date: '2026-12-02' }, weekly, '2026-12-09'), '');
+  assert.match(formatSchoolTimestamp('2026-12-09T14:42:00Z'), /15:42/);
+  assert.doesNotMatch(formatSchoolTimestamp('2026-12-09'), /\d:\d/);
 });

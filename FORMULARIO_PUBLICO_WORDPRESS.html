@@ -45,7 +45,20 @@
   /* RESUMEN DESTACADO */
   .summary-card{ margin-top:10px; margin-bottom:12px; padding:14px; border-radius:14px; border:1px solid #e5e7eb; background:#f9fafb; box-shadow: var(--shadow); }
   .summary-head{ display:flex; align-items:center; gap:10px; margin-bottom:8px; flex-wrap:wrap; }
+  .summary-title-actions{ display:flex; align-items:center; gap:5px; }
   .summary-title{ margin:0; font-weight:900; }
+  #form-container #share-selection{
+    display:inline-grid; place-items:center; flex:none; width:32px; height:32px;
+    margin:0; padding:0; border-radius:8px; background:transparent; color:#526174;
+  }
+  #form-container #share-selection[hidden]{ display:none; }
+  #form-container #share-selection:hover:not(:disabled), #form-container #share-selection:focus-visible{
+    background:#e7ecf2; color:var(--mitos-ink); filter:none; transform:none;
+  }
+  #form-container #share-selection svg{ width:17px; height:17px; }
+  @media (pointer:coarse){
+    #form-container #share-selection{ width:44px; height:44px; }
+  }
   .summary-badges{ display:flex; flex-wrap:wrap; gap:6px; margin-left:auto; }
   .badge{ display:inline-flex; align-items:center; gap:6px; padding:6px 10px; font-size:12px; font-weight:800; border-radius:999px; color:#fff; background:var(--muted); }
   .badge.ok{ background:var(--ok); }
@@ -117,12 +130,21 @@
 
   <div id="summaryCard" class="summary-card" style="display:none;" aria-live="polite">
     <div class="summary-head">
-      <h4 id="summaryTitle" class="summary-title">Tu selección</h4>
+      <div class="summary-title-actions">
+        <h4 id="summaryTitle" class="summary-title">Tu selección</h4>
+        <button type="button" id="share-selection" aria-label="Compartir este turno" title="Compartir este turno" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m8.7 13.5 6.6 4m0-11-6.6 4"/>
+            <circle cx="18" cy="5" r="3"/>
+            <circle cx="6" cy="12" r="3"/>
+            <circle cx="18" cy="19" r="3"/>
+          </svg>
+        </button>
+      </div>
       <div id="summaryBadges" class="summary-badges"></div>
     </div>
     <div id="summaryBody" class="summary-body"></div>
     <div id="campaign-price" style="display:none;"></div>
-    <button type="button" id="share-selection" hidden>Compartir este turno</button>
     <input type="text" id="shared-selection-link" aria-label="Enlace de este turno" readonly style="display:none;">
     <p id="share-copy-status" class="helper" role="status"></p>
   </div>

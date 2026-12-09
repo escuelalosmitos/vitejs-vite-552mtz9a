@@ -16,6 +16,14 @@ const html = await readFile('FORMULARIO_PUBLICO_WORDPRESS.html', 'utf8');
 const formSource = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
 const ast = parse(formSource, { ecmaVersion: 'latest', sourceType: 'module', range: true });
 const functions = ['parseLocalDate', 'formatLocalDate', 'getTodayString', 'getEffectiveStartDate', 'subscribeToPublicAvailability'];
+test('compartir se presenta como un icono accesible junto al título del resumen', () => {
+  const titleActions = html.match(/<div class="summary-title-actions">([\s\S]*?)<\/div>/)?.[1];
+  assert.ok(titleActions);
+  assert.match(titleActions, /Tu selección<\/h4>\s*<button[^>]+id="share-selection"[^>]+aria-label="Compartir este turno"[^>]+hidden/);
+  const button = titleActions.match(/<button[^>]*>([\s\S]*?)<\/button>/)?.[1];
+  assert.match(button, /^\s*<svg[^>]*aria-hidden="true"[\s\S]*<\/svg>\s*$/);
+});
+
 test('Bajo y Ukelele comparten solo los turnos de guitarra de cuatro plazas y su enlace original', () => {
   const rows = [base, { ...base, selectionId: 'large', maxCap: 8 }, { ...base, selectionId: 'private', maxCap: 1 },
     { ...base, selectionId: 'full', plazas: 0 }, { ...base, selectionId: 'other-school', escuela: 'Tarragona' },

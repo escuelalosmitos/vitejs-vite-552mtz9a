@@ -22,6 +22,7 @@ import ServicesAdmin from './ServicesAdmin';
 import PublicEnrollmentView from './PublicEnrollmentView.jsx';
 import { publishWebAvailability, saveCenterAvailability, saveClassWebSettings } from './publicAvailabilityStore.js';
 import PersonalMessageComposer from './PersonalMessageComposer.jsx';
+import AdminStudentCommunication from './AdminStudentCommunication.jsx';
 import EnrollmentPromotionsAdmin from './EnrollmentPromotionsAdmin.jsx';
 import { enrollmentPromotions } from './enrollmentPromotions.js';
 import { getGymusikInstruments } from './gymusikUtils.js';
@@ -13368,6 +13369,7 @@ ${valueOrDash(comments.privateNote)}`,
       { id: 'summary', label: 'Resumen', count: null },
       { id: 'recoveries', label: 'Recuperaciones', count: openRecoveries.length },
       { id: 'procedures', label: 'Trámites', count: openProcedures.length },
+      { id: 'communication', label: 'Comunicación', count: null },
       { id: 'music-challenges', label: 'Retos musicales', count: null, unread: unreadVacationStudentIds.has(student.id) },
       { id: 'history', label: 'Historial', count: resolvedHistory.length }
     ];
@@ -13531,6 +13533,8 @@ ${valueOrDash(comments.privateNote)}`,
                 {['sin_plaza', 'impago', 'mantenimiento'].includes(operationalStatus) && <section className="rounded-2xl border border-red-200 bg-red-50 p-5"><h3 className="text-xs font-black uppercase tracking-widest text-red-900">Zona administrativa sensible</h3><p className="text-xs font-bold text-red-700 mt-2">La baja inmediata elimina sus plazas y cancela los servicios vinculados.</p><button type="button" onClick={() => { setStudentDossierModal(null); executeImmediateFinalBajaFromCrm(student.id, student.name); }} className="mt-4 px-4 py-3 bg-red-600 text-white rounded-xl text-[10px] font-black uppercase tracking-widest"><UserMinus className="w-4 h-4 inline mr-1"/> Baja inmediata y definitiva</button></section>}
               </div>
             )}
+
+            {section === 'communication' && <AdminStudentCommunication key={student.id} db={db} appId={appId} studentId={student.id}/>}
 
             {section === 'music-challenges' && <VacationChallengeResults db={db} appId={appId} studentId={student.id} adminUid={user.uid}/>}
 

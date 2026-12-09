@@ -1,5 +1,5 @@
 import { reserveGymusik, cancelGymusik, initializeGymusikCredits, gymusikCreditRef } from '../src/components/gymusikCreditStore.js';
-import { sendPersonalMessages } from '../src/components/personalMessagesStore.js';
+import { personalMessagesRef, sendPersonalMessages } from '../src/components/personalMessagesStore.js';
 import { getSchoolDate, getSchoolParts, schoolDateTimeMillis } from '../src/components/vacationChallengeUtils.js';
 import { createMitoversoContractDraft, createMitoversoAcceptance } from '../src/components/mitoversoContractUtils.js';
 import { createMitolockerContractDraft, createMitolockerAcceptance } from '../src/components/mitolockerContractUtils.js';
@@ -11,7 +11,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { parse } from 'espree';
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
-import { doc, collection, query, where, getDoc, getDocs, setDoc, updateDoc, writeBatch, runTransaction, serverTimestamp, Timestamp } from 'firebase/firestore';
+import { doc, collection, query, where, orderBy, limit, getDoc, getDocs, setDoc, updateDoc, writeBatch, runTransaction, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { buildGymusikReservationId, getGymusikMonth, getGymusikCreditsRemaining, getGymusikCreditsUsed } from '../src/components/gymusikUtils.js';
 
 const emulator = process.env.FIRESTORE_EMULATOR_HOST || '';
@@ -87,6 +87,14 @@ test('REGRESIONES: permisos y concurrencia, sin datos reales', async t => {
       await sendPersonalMessages(parameters);
       assert.equal((await getDocs(collection(db, root, 'students', person.id, 'inboxMessages'))).size, 1);
       assert.equal((await getDoc(doc(db, ownPath))).data().readAt.toMillis(), readAt);
+
+      const historyFor = (connection, id) => query(personalMessagesRef(connection, parameters.appId, id), orderBy('createdAt', 'desc'), limit(26));
+      const adminHistory = await assertSucceeds(getDocs(historyFor(admin, person.id)));
+      assert.deepEqual(adminHistory.docs.map(message => message.data().studentId), [person.id]);
+      assert.equal(adminHistory.docs[0].data().readAt.toMillis(), readAt);
+      await assertFails(getDocs(historyFor(siblingDb, person.id)));
+      const teacher = env.authenticatedContext('teacher', { email: 'docente@escuelalosmitos.com' }).firestore();
+      await assertFails(getDocs(historyFor(teacher, person.id)));
     });
 
     await t.test('A01: correo no verificado permite consultar y reclamar la ficha', async () => {

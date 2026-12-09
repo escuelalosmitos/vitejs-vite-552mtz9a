@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { parse } from 'espree';
 import { transformWithOxc } from 'vite';
 import * as jsxRuntime from 'react/jsx-runtime';
+import { formatSchoolTimestamp } from '../src/components/schoolWorkflowUtils.js';
 const source = await readFile('src/components/AdminPortal.jsx', 'utf8');
 const start = source.indexOf('  const selectInboxGestion = async gestion => {');
 const end = source.indexOf('\n  };', start) + 5;
@@ -114,4 +115,42 @@ test('el envío personal conserva destinatarios e identidad del mensaje al reint
   assert.equal(calls[0].messageId, calls[1].messageId);
   assert.deepEqual([...calls[1].studentIds], ['a', 'b']);
   assert.ok(view.nodes().some(node => node.props.role === 'status' && node.props.children === 'Mensaje entregado.'));
+});
+
+test('Comunicación consulta los mensajes enviados por ID, muestra la lectura y permite recorrer el historial', async () => {
+  const subscriptions = [];
+  let emit;
+  const view = await personalView('AdminStudentCommunication', { db: {}, appId: 'app', studentId: 'student-a' }, {
+    'firebase/firestore': {
+      query: (...args) => args,
+      orderBy: (...args) => args,
+      limit: count => count,
+      onSnapshot: (ref, callback) => { subscriptions.push(ref); emit = callback; return () => {}; }
+    },
+    './personalMessagesStore.js': { personalMessagesRef: (_db, appId, studentId) => `artifacts/${appId}/students/${studentId}/inboxMessages` },
+    './schoolWorkflowUtils.js': { formatSchoolTimestamp }
+  });
+  assert.deepEqual(subscriptions[0], ['artifacts/app/students/student-a/inboxMessages', ['createdAt', 'desc'], 26]);
+  emit({ docs: [] });
+  view.render();
+  assert.ok(view.nodes().some(node => String(node.props.children).includes('Todavía no hay mensajes')));
+
+  const entries = Array.from({ length: 26 }, (_, index) => ({
+    title: `Aviso ${index}`, body: `Mensaje enviado ${index}`, createdAt: '2026-12-09T15:00:00Z',
+    createdBy: 'coordinacion@example.test', readAt: index === 0 ? '2026-12-09T17:00:00Z' : null
+  }));
+  const docs = entries.map((entry, index) => ({ id: `message-${index}`, data: () => entry }));
+  emit({ docs });
+  view.render();
+  assert.equal(view.nodes().filter(node => node.type === 'article').length, 25);
+  assert.ok(view.nodes().some(node => node.props.children === 'Mensaje enviado 0'));
+  assert.ok(view.nodes().some(node => /^Leído el .*18:00/.test(String(node.props.children))));
+  assert.ok(view.nodes().some(node => node.props.children === 'Sin leer'));
+  view.nodes().find(node => node.props.children === 'Ver mensajes anteriores').props.onClick();
+  view.render();
+  assert.equal(subscriptions.at(-1)[2], 51);
+  emit({ docs });
+  view.render();
+  assert.equal(view.nodes().filter(node => node.type === 'article').length, 26);
+  assert.ok(view.nodes().some(node => node.props.children === 'Mensaje enviado 25'));
 });

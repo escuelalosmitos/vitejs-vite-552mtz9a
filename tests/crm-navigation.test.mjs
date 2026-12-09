@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { buildContactWhatsAppUrl, normalizeContactPhone, studentContactPhonePath } from '../src/components/studentContactPhoneUtils.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
@@ -42,4 +43,15 @@ test('la ficha seleccionada aparece una sola vez en Alumnos y desaparece en el r
   }
   assert.equal(renderedDossiers('students', null), 0);
   assert.equal(renderedDossiers('students', { id: 'alumno-prueba' }), 1);
+});
+test('el número de contacto es opcional, conserva prefijos y abre únicamente el chat correspondiente', () => {
+  assert.equal(normalizeContactPhone(''), '');
+  assert.equal(normalizeContactPhone('612 000 123'), '+34612000123');
+  assert.equal(normalizeContactPhone(34612000123), '+34612000123');
+  assert.equal(normalizeContactPhone('0034 977 000 123'), '+34977000123');
+  assert.equal(normalizeContactPhone('+33 (6) 12.00.01.23'), '+33612000123');
+  assert.equal(normalizeContactPhone('+34 12345'), null);
+  assert.equal(buildContactWhatsAppUrl('https://example.test/612000123'), '');
+  assert.equal(buildContactWhatsAppUrl('612 000 123'), 'https://wa.me/34612000123');
+  assert.equal(studentContactPhonePath('demo', 'alumno'), 'artifacts/demo/roleData/studentContacts/entries/alumno');
 });

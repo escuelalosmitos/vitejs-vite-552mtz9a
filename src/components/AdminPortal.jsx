@@ -21,6 +21,7 @@ import { createRecoveryCapacityStore } from './recoveryCapacityStore.js';
 import ServicesAdmin from './ServicesAdmin';
 import PublicEnrollmentView from './PublicEnrollmentView.jsx';
 import { publishWebAvailability, saveCenterAvailability, saveClassWebSettings } from './publicAvailabilityStore.js';
+import AdminStudentContactPhone from './AdminStudentContactPhone.jsx';
 import PersonalMessageComposer from './PersonalMessageComposer.jsx';
 import EnrollmentPromotionsAdmin from './EnrollmentPromotionsAdmin.jsx';
 import { enrollmentPromotions } from './enrollmentPromotions.js';
@@ -13264,6 +13265,7 @@ ${valueOrDash(comments.privateNote)}`,
                 <h2 className="text-xl sm:text-2xl font-black tracking-tight truncate text-white">{student.useAlias && student.alias ? student.alias : student.name}</h2>
                 {student.useAlias && student.alias && <p className="text-xs font-bold text-zinc-400 mt-1">Titular: {student.name}</p>}
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1"><p className="text-xs font-bold text-zinc-400 break-all">{student.email || 'Sin correo de acceso'}</p><span className={`inline-flex items-center gap-1 text-xs font-bold ${student.claimed ? 'text-emerald-300' : 'text-amber-300'}`}>{student.claimed ? <CheckCircle className="w-3.5 h-3.5"/> : <Clock className="w-3.5 h-3.5"/>}{student.claimed ? 'Activado' : 'Sin activar'}</span></div>
+                <AdminStudentContactPhone key={student.id} db={db} appId={appId} studentId={student.id}/>
                 {student.avatarPath && <button type="button" onClick={removeDossierAvatar} disabled={removingAvatar} className="mt-2 text-[9px] font-black uppercase tracking-widest text-rose-300 hover:text-white disabled:opacity-50">{removingAvatar ? 'Retirando…' : 'Retirar fotografía'}</button>}
                 {avatarError && <p className="mt-2 text-[9px] font-bold text-amber-300">{avatarError}</p>}
                 <button type="button" onClick={() => setPersonalMessageRecipients([student])} className="mt-3 inline-flex items-center gap-2 rounded-xl bg-white text-black px-3 py-2 text-xs font-bold"><Mail className="w-4 h-4"/>Enviar mensaje personal</button>

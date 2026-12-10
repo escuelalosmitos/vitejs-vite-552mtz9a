@@ -61,7 +61,7 @@ export function firebaseTokenVerifier(project, fetchCertificates = fetch) {
   };
 }
 
-export function googleLearningHandler(env) {
+export function googleLearningHandler(env, { checkCopies = false } = {}) {
   const project = env.LEARNING_GCP_PROJECT_ID;
   const projectNumber = env.LEARNING_GCP_PROJECT_NUMBER;
   const pool = env.LEARNING_GCP_POOL;
@@ -242,6 +242,24 @@ export function googleLearningHandler(env) {
       return google(`${path}?alt=media&supportsAllDrives=true`, { range, signal });
     }
   };
+
+  if (checkCopies) {
+    if (!migration) return null;
+    return async () => Promise.allSettled([...migration.files.values()].map(async ({ fileId, resourceType }) => {
+      const file = await drive.check(fileId);
+      const response = await drive.open(fileId, null, null, file);
+      const reader = response.body?.getReader();
+      try {
+        const { value = [] } = await reader?.read() || {};
+        if (!response.ok || file.mimeType !== resourceType || value.length === 0) {
+          throw driveError('read-copy', response.status);
+        }
+        return file.mimeType;
+      } finally {
+        await reader?.cancel();
+      }
+    }));
+  }
 
   const verifyToken = firebaseTokenVerifier(project);
   if (!previewOnly && !migration) return createLearningHandler({ store, drive, pilotStudentId, verifyToken });

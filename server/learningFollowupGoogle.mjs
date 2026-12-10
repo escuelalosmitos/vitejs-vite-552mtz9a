@@ -308,6 +308,12 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   if (checkCopies) {
     if (!migration) return null;
     return async () => Promise.allSettled([...migration.files.values()].map(async ({ fileId, resourceType }) => {
+      if (env.LEARNING_VERIFY_PILOT_ON_DEPLOY === 'true') {
+        if (!verification) throw new LearningError(503, 'El verificador de Drive no está configurado.');
+        const checked = await drive.verifyNew(fileId);
+        if (checked.mimeType !== resourceType) throw driveError('read-copy');
+        return { verified: checked.mimeType, checkedSharing: true };
+      }
       if (!verifiedVersions) {
         const [file, parent] = await Promise.all([fileId, folder].map(id => driveMetadata(id, 'version')));
         if (!file.version || !parent.version) throw driveError('versions-missing');
@@ -345,9 +351,8 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
       ...options, headers: { Authorization: `Bearer ${token}`, ...(options.body && { 'Content-Type': 'application/json' }) },
       signal: AbortSignal.timeout(10000)
     });
-    async function readAsStudent(path, transaction) {
-      const suffix = transaction ? `?${new URLSearchParams({ transaction })}` : '';
-      const response = await userFetch(`${documentUrl(path)}${suffix}`);
+    async function readAsStudent(path) {
+      const response = await userFetch(documentUrl(path));
       if ([401, 403, 404].includes(response.status)) return null;
       if (!response.ok) throw Object.assign(new Error(`Firestore request: ${response.status}`), { code: response.status });
       return inflate(await response.json());
@@ -364,7 +369,11 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
           const { transaction } = await postToFirestore('beginTransaction', {});
           const writes = [];
           try {
-            const result = await operation(path => readAsStudent(path, transaction), (path, entry) => {
+            const result = await operation(async path => {
+              const rows = await postToFirestore('batchGet', { documents: [`${documents}/${path}`], transaction });
+              const document = rows.find(row => row.found)?.found;
+              return document ? inflate(document) : null;
+            }, (path, entry) => {
               writes.push({
                 transform: { document: `${documents}/${path}`, fieldTransforms: [{ fieldPath: 'learningClassMigration',
                   appendMissingElements: { values: [{ mapValue: serialize(entry) }] } }] }, currentDocument: { exists: true }

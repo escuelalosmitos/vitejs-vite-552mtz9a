@@ -14,7 +14,10 @@ const exportAsPdf = new Set([
   'application/vnd.google-apps.document', 'application/vnd.google-apps.spreadsheet',
   'application/vnd.google-apps.presentation'
 ]);
-const driveError = () => new LearningError(422, 'El archivo debe ser compatible, estar restringido y pertenecer a la carpeta de recursos protegidos.');
+const driveError = (reason, status) => {
+  console.warn('Comprobación de recurso protegido', reason, status ?? '');
+  return new LearningError(422, 'No se ha podido abrir la copia protegida. Si sigue disponible, puedes abrir el recurso desde los materiales de tu clase.');
+};
 
 const decode = field => {
   if ('mapValue' in field) return Object.fromEntries(Object.entries(field.mapValue.fields || {}).map(([key, value]) => [key, decode(value)]));
@@ -200,11 +203,13 @@ export function googleLearningHandler(env) {
       const file = `${driveBase}/${encodeURIComponent(fileId)}`;
       const meta = new URLSearchParams({ fields: 'parents,trashed,mimeType,capabilities(canDownload)', supportsAllDrives: 'true' });
       const response = await google(`${file}?${meta}`);
-      if (!response.ok) throw driveError();
+      if (!response.ok) throw driveError('metadata', response.status);
       const data = await response.json();
       const needsExport = exportAsPdf.has(data.mimeType);
-      if (data.trashed || !data.parents?.includes(folder) || !data.capabilities?.canDownload
-        || (!needsExport && !allowedTypes.has(data.mimeType))) throw driveError();
+      if (data.trashed) throw driveError('trashed');
+      if (!data.parents?.includes(folder)) throw driveError('parent');
+      if (!data.capabilities?.canDownload) throw driveError('download-disabled');
+      if (!needsExport && !allowedTypes.has(data.mimeType)) throw driveError('mime-type');
 
       // Check both the assigned file and its configured parent, including inherited sharing reported by Drive.
       for (const id of [fileId, folder]) {
@@ -215,11 +220,16 @@ export function googleLearningHandler(env) {
         });
         do {
           const permissionsResponse = await google(`${driveBase}/${encodeURIComponent(id)}/permissions?${params}`);
-          if (!permissionsResponse.ok) throw driveError();
+          const target = id === folder ? 'folder' : 'file';
+          if (!permissionsResponse.ok) throw driveError(`${target}-permissions`, permissionsResponse.status);
           const result = await permissionsResponse.json();
-          if (!Array.isArray(result.permissions) || result.permissions.some(permission => !permission.deleted
-            && (permission.view === 'published' || permission.type !== 'user'
-              || !driveReaders.has(permission.emailAddress?.toLowerCase())))) throw driveError();
+          if (!Array.isArray(result.permissions)) throw driveError(`${target}-permissions-missing`);
+          for (const permission of result.permissions) {
+            if (permission.deleted) continue;
+            if (permission.view === 'published' || permission.type !== 'user') throw driveError(`${target}-public-permission`);
+            if (!permission.emailAddress) throw driveError(`${target}-reader-email-missing`);
+            if (!driveReaders.has(permission.emailAddress.toLowerCase())) throw driveError(`${target}-unexpected-reader`);
+          }
           if (!result.nextPageToken) break;
           params.set('pageToken', result.nextPageToken);
         } while (true);

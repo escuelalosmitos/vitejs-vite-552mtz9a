@@ -107,9 +107,9 @@ function fixture(pilotStudentId, pilotReadOnly = false) {
     method: 'POST', headers: { Authorization: `Bearer ${who}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, studentId: 'alumno', subject: 'Guitarra', ...params })
   }));
-  const view = (who, entryId, params = {}) => handler(new Request(`${base}?${new URLSearchParams({
+  const view = (who, entryId, params = {}, headers = {}) => handler(new Request(`${base}?${new URLSearchParams({
     studentId: 'alumno', subject: 'Guitarra', entryId, ...params
-  })}`, { headers: who ? { Cookie: `los_mitos_recursos=${who}`, Range: 'bytes=0-2' } : {} }));
+  })}`, { headers: who ? { ...headers, Cookie: `los_mitos_recursos=${who}`, Range: 'bytes=0-2' } : headers }));
   return { post, view, rows, cancellations, driveRequests, viewerRequests };
 }
 
@@ -150,7 +150,13 @@ test('el archivo protegido exige sesión y derecho vigente con una baja programa
   const add = await post('ana', 'add', { classPath: before, title: 'Hoja', requestId: 'una-hoja',
     driveUrl: 'https://drive.google.com/file/d/privado/view' });
   const { entry } = await add.json();
-  assert.equal((await view(null, entry.id)).status, 401);
+  const missingSession = await view(null, entry.id);
+  assert.equal(missingSession.status, 401);
+  assert.deepEqual(await missingSession.json(), { error: 'Vuelve a iniciar sesión.' });
+  const browserMessage = await view(null, entry.id, {}, { Accept: 'text/html' });
+  assert.equal(browserMessage.status, 401);
+  assert.match(browserMessage.headers.get('Content-Type'), /^text\/plain/);
+  assert.equal(await browserMessage.text(), 'Vuelve a iniciar sesión.');
   assert.equal((await view('school-sister', entry.id)).status, 403);
   const response = await view('school-pupil', entry.id);
   assert.equal(response.status, 206);

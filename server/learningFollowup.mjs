@@ -357,7 +357,13 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       }
       throw invalid();
     } catch (error) {
-      if (error instanceof LearningError) return reply({ error: error.message }, error.status);
+      if (error instanceof LearningError) {
+        // A resource opened in a browser tab should display a readable message.
+        if (request.method === 'GET' && request.headers.get('accept')?.includes('text/html')) {
+          return new Response(error.message, { status: error.status, headers: { ...headers, 'Content-Type': 'text/plain; charset=utf-8' } });
+        }
+        return reply({ error: error.message }, error.status);
+      }
       console.error('Error de seguimiento', error?.code || error?.name);
       return reply({ error: 'No se ha podido completar la operación. Inténtalo de nuevo.' }, 503);
     }

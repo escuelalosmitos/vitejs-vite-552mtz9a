@@ -15,7 +15,7 @@ import GymusikTeacher from './GymusikTeacher';
 import { retainGestionForAttendance, getMatchingAbsenceGestiones, getRelatedAbsenceTickets, getAbsenceAttendanceUpdate, findRecordedPresentAbsence } from './absenceAttendanceUtils.js';
 import { reconcileAttendedAbsence } from './absenceAttendanceReconciliation.js';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
-import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClassPath, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
+import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClassPath, learningPilotAssignmentsEnabled, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
 
 const INSTRUMENTOS = ["Guitarra", "Canto", "Teclado", "Batería", "Bajo", "Ukelele", "Armónica", "Sensibilización", "Violín"];
 const LEGACY_CENTER_NAMES = ["Tarragona", "Reus"];
@@ -4194,10 +4194,13 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
   const protectedResourcesEnabled = learningFollowupEnabled && !learningMigrationClassPath;
   const personalResourceClass = protectedResourcesEnabled && currentSession?.refPath && currentSession.subject
     && !isPunctualClass(currentSession);
-  const usePersonalResource = personalResourceClass && !resourceForm.id && resourceForm.targetScope !== 'teachers';
+  const pilotResourceClass = learningFollowupEnabled && learningPilotAssignmentsEnabled && learningMigrationClassPath
+    && currentSession?.refPath === learningMigrationClassPath && !isPunctualClass(currentSession)
+    && user?.email?.toLowerCase() === ADMIN_EMAIL;
+  const usePersonalResource = (personalResourceClass || pilotResourceClass) && !resourceForm.id && resourceForm.targetScope !== 'teachers';
 
   const hasCurrentFollowupSeat = (student, studentInfo) => (
-    isFixedClassStudent(student) && studentInfo.globalStatus !== 'baja'
+    isFixedClassStudent(student) && !['baja', 'impago'].includes(studentInfo.globalStatus)
     && isStudentClassActiveForDate(student, studentInfo, getTodayLocalString())
   );
 
@@ -4494,6 +4497,9 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             <div>
               <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Enlace</label>
               <input value={resourceForm.url} onChange={e => setResourceForm({ ...resourceForm, url: e.target.value })} placeholder="https://drive.google.com/..." className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black" />
+              {pilotResourceClass && usePersonalResource && (
+                <p className="mt-2 text-xs text-zinc-600">Pega el enlace de Drive de un archivo restringido de Recursos. Al guardar se comprobará el acceso y se añadirá a Mi seguimiento de los alumnos seleccionados.</p>
+              )}
             </div>
 
             <div>

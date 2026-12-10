@@ -2,6 +2,7 @@ import { getVercelOidcToken } from '@vercel/oidc';
 import { ExternalAccountClient, OAuth2Client } from 'google-auth-library';
 import { createLearningHandler, LearningError } from './learningFollowup.mjs';
 import { migrationStore, readClassMigration, readVerifiedDriveVersions } from './learningProductionMigration.mjs';
+import { driveVerificationSettings, verifyDriveSharing } from './learningDriveVerification.mjs';
 
 const appPath = 'artifacts/default-app-id';
 const scopes = ['https://www.googleapis.com/auth/datastore', 'https://www.googleapis.com/auth/drive.readonly'];
@@ -194,6 +195,7 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   };
 
   const folder = env.LEARNING_DRIVE_FOLDER;
+  const verification = migration ? driveVerificationSettings(env) : null;
   const configuredVersions = env.LEARNING_DRIVE_VERIFIED_VERSIONS;
   const verifiedVersions = migration && configuredVersions !== undefined
     ? readVerifiedDriveVersions(configuredVersions, folder, [...migration.files.values()].map(item => item.fileId)) : null;
@@ -207,24 +209,67 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     if (!response.ok) throw driveError('metadata', response.status);
     return response.json();
   }
+  const fileFields = 'parents,trashed,mimeType,version,capabilities(canDownload)';
+  const folderFields = 'mimeType,trashed,version';
+  const checkedVersions = new Map();
+  function readableFile(data) {
+    const needsExport = exportAsPdf.has(data.mimeType);
+    if (data.trashed || !data.parents?.includes(folder)) {
+      throw new LearningError(422, 'El archivo debe estar en la carpeta privada de Recursos.');
+    }
+    if (!data.capabilities?.canDownload) throw new LearningError(422, 'La cuenta técnica necesita permiso de lectura y descarga en Drive.');
+    if (!needsExport && !allowedTypes.has(data.mimeType)) throw new LearningError(422, 'Este tipo de archivo todavía no es compatible.');
+    return { mimeType: needsExport ? 'application/pdf' : data.mimeType, needsExport };
+  }
+  async function checkCurrentSharing(id, data, parent) {
+    const previous = checkedVersions.get(id);
+    if (previous?.fileVersion === data.version && previous.folderVersion === parent.version) return previous;
+    const proof = await verifyDriveSharing(verification, id);
+    if (proof.fileVersion !== data.version || proof.folderVersion !== parent.version || proof.mimeType !== data.mimeType) {
+      throw new LearningError(409, 'El archivo o la carpeta cambió durante la comprobación. Vuelve a intentarlo.');
+    }
+    if (checkedVersions.size >= 100) checkedVersions.delete(checkedVersions.keys().next().value);
+    checkedVersions.set(id, proof);
+    return proof;
+  }
   const drive = {
-    async check(fileId) {
+    async verifyNew(fileId) {
+      // Check reader access before recording any assignment.
+      const [data, parent] = await Promise.all([
+        driveMetadata(fileId, fileFields).catch(error => {
+          if (error.status === 422) throw new LearningError(422, 'Drive no permite abrir este archivo con la cuenta técnica. Comprueba que está en la carpeta privada de Recursos.');
+          throw error;
+        }), driveMetadata(folder, folderFields)
+      ]);
+      const file = readableFile(data);
+      const proof = await checkCurrentSharing(fileId, data, parent);
+      const sample = await this.open(fileId, 'bytes=0-31', undefined, file);
+      if (!sample.ok) {
+        await sample.body?.cancel();
+        throw new LearningError(422, 'Drive no ha podido entregar el archivo en un formato que el portal pueda abrir.');
+      }
+      const reader = sample.body?.getReader();
+      try {
+        const first = await reader?.read();
+        if (!first?.value?.length) throw new LearningError(422, 'El archivo no contiene datos que el portal pueda abrir.');
+      } finally {
+        await reader?.cancel();
+      }
+      return { ...file, proof };
+    },
+    async check(fileId, proof) {
       if (!folder || !identifier.test(folder)) throw new LearningError(503, 'El acceso a Drive todavía no está activado.');
-      const data = await driveMetadata(fileId, 'parents,trashed,mimeType,version,capabilities(canDownload)');
-      const needsExport = exportAsPdf.has(data.mimeType);
-      if (data.trashed) throw driveError('trashed');
-      if (!data.parents?.includes(folder)) throw driveError('parent');
-      if (!data.capabilities?.canDownload) throw driveError('download-disabled');
-      if (!needsExport && !allowedTypes.has(data.mimeType)) throw driveError('mime-type');
-      const file = { mimeType: needsExport ? 'application/pdf' : data.mimeType, needsExport };
+      const data = await driveMetadata(fileId, fileFields);
+      const file = readableFile(data);
 
-      if (verifiedVersions) {
-        // The owner verifies the restricted sharing of these exact copies and their folder.
-        // Drive advances each item's version for changes even when this reader cannot see them.
-        if (!data.version || data.version !== verifiedVersions.files.get(fileId)) throw driveError('verified-file-changed');
-        const parent = await driveMetadata(folder, 'mimeType,trashed,version');
-        if (parent.trashed || parent.mimeType !== 'application/vnd.google-apps.folder'
-          || parent.version !== verifiedVersions.folderVersion) throw driveError('verified-folder-changed');
+      if (verifiedVersions || proof) {
+        const parent = await driveMetadata(folder, folderFields);
+        if (parent.trashed || parent.mimeType !== 'application/vnd.google-apps.folder') throw driveError('verified-folder-changed');
+        const fileVersion = proof?.fileVersion || verifiedVersions?.files.get(fileId);
+        const folderVersion = proof?.folderVersion || verifiedVersions?.folderVersion;
+        if (data.version && data.version === fileVersion && parent.version === folderVersion) return file;
+        if (!verification) throw driveError('verified-versions-changed');
+        await checkCurrentSharing(fileId, data, parent);
         return file;
       }
 
@@ -296,17 +341,51 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     const token = request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9._-]+)$/)?.[1]
       || request.headers.get('cookie')?.match(/(?:^|;\s*)los_mitos_recursos=([A-Za-z0-9._-]+)(?:;|$)/)?.[1];
     let subject = '';
-    async function readAsStudent(path) {
-      const response = await fetch(documentUrl(path), {
-        headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000)
-      });
+    const userFetch = (url, options = {}) => fetch(url, {
+      ...options, headers: { Authorization: `Bearer ${token}`, ...(options.body && { 'Content-Type': 'application/json' }) },
+      signal: AbortSignal.timeout(10000)
+    });
+    async function readAsStudent(path, transaction) {
+      const suffix = transaction ? `?${new URLSearchParams({ transaction })}` : '';
+      const response = await userFetch(`${documentUrl(path)}${suffix}`);
       if ([401, 403, 404].includes(response.status)) return null;
-      if (!response.ok) throw new Error(`Firestore request: ${response.status}`);
+      if (!response.ok) throw Object.assign(new Error(`Firestore request: ${response.status}`), { code: response.status });
       return inflate(await response.json());
     }
     if (migration) {
+      const migrationAssignments = Boolean(verification && env.VITE_LEARNING_PILOT_ASSIGNMENTS === 'true');
+      async function postToFirestore(action, body) {
+        const response = await userFetch(`${database}:${action}`, { method: 'POST', body: JSON.stringify(body) });
+        if (!response.ok) throw Object.assign(new Error(`Firestore ${action}: ${response.status}`), { code: response.status });
+        return response.json();
+      }
+      async function inTransaction(operation) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const { transaction } = await postToFirestore('beginTransaction', {});
+          const writes = [];
+          try {
+            const result = await operation(path => readAsStudent(path, transaction), (path, entry) => {
+              writes.push({
+                transform: { document: `${documents}/${path}`, fieldTransforms: [{ fieldPath: 'learningClassMigration',
+                  appendMissingElements: { values: [{ mapValue: serialize(entry) }] } }] }, currentDocument: { exists: true }
+              });
+            }, (path, entry) => {
+              writes.push({ update: { name: `${documents}/${path}`, ...serialize(entry) }, currentDocument: { exists: false } });
+            });
+            if (writes.length) await postToFirestore('commit', { transaction, writes });
+            else await postToFirestore('rollback', { transaction });
+            return result;
+          } catch (error) {
+            await postToFirestore('rollback', { transaction }).catch(() => {});
+            if (error.code !== 409 || attempt === 2) throw error;
+          }
+        }
+        throw new LearningError(409, 'El recurso ha cambiado durante el guardado. Vuelve a intentarlo.');
+      }
       return createLearningHandler({
-        store: migrationStore(migration, readAsStudent), drive, migrationClassPath: migration.classPath, verifyToken
+        store: migrationStore(migration, readAsStudent, {
+          sealKey: verification?.sealKey, inTransaction: migrationAssignments ? inTransaction : undefined
+        }), drive, migrationClassPath: migration.classPath, migrationAssignments, verifyToken
       })(request);
     }
 

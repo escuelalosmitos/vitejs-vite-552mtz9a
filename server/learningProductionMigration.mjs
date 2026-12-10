@@ -1,4 +1,5 @@
 import { LearningError } from './learningFollowup.mjs';
+import { sealDriveFile, unsealDriveFile } from './learningDriveVerification.mjs';
 
 const app = 'artifacts/default-app-id';
 const idPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -36,8 +37,10 @@ export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
   }
 }
 
-export function migrationStore(config, fetchDocument) {
+export function migrationStore(config, fetchDocument, { sealKey, inTransaction } = {}) {
   const cache = new Map();
+  const markerPrefix = `${config.classPath}/personalResourceAssignments/`;
+  const isMarker = path => path.startsWith(markerPrefix) && idPattern.test(path.slice(markerPrefix.length));
   function read(path) {
     if (!cache.has(path)) cache.set(path, fetchDocument(path));
     return cache.get(path);
@@ -49,8 +52,15 @@ export function migrationStore(config, fetchDocument) {
     if (!idPattern.test(studentId) || profiles !== 'learningProfiles' || collection !== 'learningEntries') return [];
     const student = await read(`${studentPrefix}${studentId}`);
     const items = Array.isArray(student?.learningClassMigration) ? student.learningClassMigration : [];
-    return items.filter(item => item.classPath === config.classPath && subjectKey(item.instrument) === instrument && config.files.has(item.id))
-      .map(item => ({ ...item, ...config.files.get(item.id), audience: 'class' }))
+    return items.filter(item => item.classPath === config.classPath && subjectKey(item.instrument) === instrument)
+      .flatMap(item => {
+        const fixed = config.files.get(item.id);
+        if (fixed) return [{ ...item, ...fixed, audience: 'class' }];
+        if (!sealKey || item.source !== 'portal') return [];
+        if (!item.sealedFile) return item.externalUrl ? [{ ...item, audience: 'class' }] : [];
+        const proof = unsealDriveFile(sealKey, studentId, item);
+        return proof ? [{ ...item, fileId: proof.fileId, driveProof: proof, audience: 'class' }] : [];
+      })
       .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
   }
 
@@ -61,9 +71,28 @@ export function migrationStore(config, fetchDocument) {
         return (await entries(path.slice(0, index))).find(item => item.id === path.slice(index + 1)) || null;
       }
       if (path.startsWith(`${app}/access/`) || path.startsWith(`${app}/staffAccess/`) || path === config.classPath
+        || (inTransaction && isMarker(path))
         || (path.startsWith(studentPrefix) && idPattern.test(path.slice(studentPrefix.length)))) return read(path);
       return null;
     },
+    transaction: inTransaction && (operation => inTransaction((get, append, create) => operation({
+      get,
+      create(path, entry) {
+        if (isMarker(path)) {
+          create(path, entry);
+          return;
+        }
+        const [studentId, profiles, instrument, collection, entryId] = path.slice(studentPrefix.length).split('/');
+        if (!path.startsWith(studentPrefix) || !idPattern.test(studentId) || profiles !== 'learningProfiles'
+          || instrument !== subjectKey(entry.instrument) || collection !== 'learningEntries' || entryId !== entry.id
+          || entry.classPath !== config.classPath) throw new LearningError(400, 'La asignación no corresponde a la clase piloto.');
+        const { fileId, driveProof, ...stored } = entry;
+        if (fileId && !driveProof) throw new LearningError(503, 'El recurso de Drive no ha sido comprobado.');
+        append(`${studentPrefix}${studentId}`, {
+          ...stored, source: 'portal', sealedFile: driveProof ? sealDriveFile(sealKey, studentId, entry, driveProof) : ''
+        });
+      }
+    }))),
     async list(path, limit, cursor, archived) {
       const sorted = (await entries(path)).filter(item => Boolean(item.archivedAt) === archived);
       const cursorIndex = cursor ? sorted.findIndex(item => item.id === cursor) : -1;

@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { createLearningHandler, LearningError } from '../server/learningFollowup.mjs';
 import { firebaseTokenVerifier } from '../server/learningFollowupGoogle.mjs';
 import { migrationStore, readClassMigration, readVerifiedDriveVersions } from '../server/learningProductionMigration.mjs';
+import { verifyDriveSharing } from '../server/learningDriveVerification.mjs';
 
 test('el piloto verifica firma, proyecto, emisor y vigencia de los tokens de Firebase', async () => {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -308,4 +311,106 @@ test('la primera clase de producción entrega solo las copias asignadas y conser
   assert.equal(await store.get(`${entries}/sin-copia`), null);
   assert.equal((await store.classes('alumno'))[0].path, after);
   assert.deepEqual((await store.list(`${root}/students/hermana/learningProfiles/Z3VpdGFycmE/learningEntries`, 12, '', false)).items, []);
+});
+
+test('el propietario confirma carpeta y permisos sin modificar los archivos', async () => {
+  const owner = 'owner@example.test';
+  const reader = 'technical@example.test';
+  const secret = 'a'.repeat(64);
+  const properties = { DRIVE_OWNER: owner, DRIVE_READER: reader, RESOURCES_FOLDER: 'recursos', VERIFIER_SECRET: secret };
+  const file = { parents: ['recursos'], version: '2', mimeType: 'image/png', owners: [{ emailAddress: owner }] };
+  const folder = { version: '4', mimeType: 'application/vnd.google-apps.folder', owners: file.owners };
+  const privateAcl = [{ type: 'user', role: 'owner', emailAddress: owner }, { type: 'user', role: 'reader', emailAddress: reader }];
+  let sharing = privateAcl;
+  const script = readFileSync(new URL('../instalacion-seguimiento-drive/Code.gs', import.meta.url), 'utf8');
+  const handler = runInNewContext(`${script}\ndoPost`, {
+    PropertiesService: { getScriptProperties: () => ({ getProperty: key => properties[key] }) },
+    ContentService: { MimeType: { JSON: 'json' }, createTextOutput: text => ({ setMimeType: () => text }) },
+    Utilities: { computeHmacSha256Signature: (value, key) => [...createHmac('sha256', key).update(value).digest()] },
+    Drive: { Files: { get: id => id === 'recursos' ? folder : file },
+      Permissions: { list: id => ({ permissions: id === 'recursos' ? privateAcl : sharing }) } }
+  });
+  const verifier = async (_url, request) => new Response(handler({ postData: { contents: request.body } }));
+  const settings = { secret, url: 'https://script.google.com/macros/s/example/exec' };
+  assert.deepEqual(await verifyDriveSharing(settings, 'privado', verifier), {
+    fileId: 'privado', fileVersion: '2', folderVersion: '4', mimeType: 'image/png'
+  });
+  sharing = [...privateAcl, { type: 'anyone', role: 'reader', view: 'published' }];
+  await assert.rejects(verifyDriveSharing(settings, 'privado', verifier), error => error.status === 422);
+  file.parents = ['otra-carpeta'];
+  await assert.rejects(verifyDriveSharing(settings, 'privado', verifier), /carpeta privada/);
+  assert.equal(JSON.parse(handler({ postData: { contents: '{}' } })).status, 'denied');
+});
+
+test('Añadir recurso guarda de forma atómica solo para los destinatarios vigentes de la clase piloto', async () => {
+  const pilotPath = process.env.TEST_CLASS_CANONICAL || before;
+  const rows = new Map([
+    [pilotPath, { subject: 'Guitarra', studentIds: ['alumno', 'otro', 'futuro', 'recupera'], students: [
+      { id: 'alumno' }, { id: 'otro' }, { id: 'futuro', startDate: '2026-12-11' }, { id: 'recupera', isRecovery: true }
+    ] }],
+    [personPath, { learningClassMigration: [{ id: 'anterior', classPath: pilotPath, instrument: 'Guitarra', hideLegacy: false }] }],
+    ...['otro', 'futuro', 'recupera'].map(id => [`${root}/students/${id}`, {}]),
+    [`${root}/access/school-pupil`, { role: 'student', studentId: 'alumno', email: 'alumno@example.test' }]
+  ]);
+  const read = async path => rows.get(path) || null;
+  const configuration = readClassMigration(JSON.stringify({ classPath: pilotPath,
+    files: [{ id: 'anterior', fileId: 'copia-anterior', mimeType: 'image/png' }] }));
+  const store = migrationStore(configuration, read, { sealKey: 'b'.repeat(64),
+    inTransaction: async operation => {
+      const actions = [];
+      const result = await operation(read, (path, entry) => actions.push(() => {
+        const student = rows.get(path);
+        student.learningClassMigration = [...(student.learningClassMigration || []), entry];
+      }), (path, entry) => actions.push(() => rows.set(path, entry)));
+      actions.forEach(action => action());
+      return result;
+    }
+  });
+  const proof = { fileId: 'archivo-nuevo', mimeType: 'image/png', fileVersion: '1', folderVersion: '3' };
+  const drive = {
+    async verifyNew(id) {
+      if (id !== proof.fileId) throw new LearningError(422, 'El archivo no está en la carpeta privada.');
+      return { mimeType: 'image/png', proof };
+    },
+    async check(id, verified) {
+      assert.equal(id, proof.fileId);
+      assert.deepEqual(verified, proof);
+      return { mimeType: 'image/png' };
+    },
+    async open() { return new Response('fichero de prueba'); }
+  };
+  const handler = createLearningHandler({ store, drive, migrationClassPath: pilotPath, migrationAssignments: true,
+    date: () => '2026-12-10', verifyToken: async uid => ({ uid, email: {
+      admin: 'paco@escuelalosmitos.com', teacher: 'teacher@example.test', 'school-pupil': 'alumno@example.test'
+    }[uid] }) });
+  const post = (who, body) => handler(new Request('https://example.test/api/seguimiento', {
+    method: 'POST', headers: { Authorization: `Bearer ${who}` }, body: JSON.stringify(body)
+  }));
+  const assignment = { action: 'assignResource', classPath: pilotPath, requestId: 'nuevo', title: 'Recurso nuevo',
+    url: 'https://drive.google.com/file/d/archivo-nuevo/view', targetScope: 'students', targetStudentIds: ['alumno'] };
+  assert.equal((await post('teacher', assignment)).status, 403);
+  assert.equal((await post('admin', { ...assignment, classPath: after })).status, 403);
+  assert.equal((await post('admin', { ...assignment, url: 'https://drive.google.com/file/d/ajeno/view' })).status, 422);
+  assert.equal((await post('admin', { ...assignment, targetStudentIds: ['alumno', 'futuro'] })).status, 409);
+  assert.equal(rows.size, 6);
+  assert.equal((await post('admin', assignment)).status, 201);
+  assert.equal((await post('admin', assignment)).status, 200);
+  assert.equal((await post('admin', { ...assignment, title: 'Cambiado en un reintento' })).status, 409);
+  const student = rows.get(personPath);
+  assert.deepEqual(student.learningClassMigration.map(entry => entry.id), ['anterior', 'nuevo']);
+  assert.equal(student.learningClassMigration[0].hideLegacy, false);
+  assert.equal(student.learningClassMigration[1].fileId, undefined);
+  assert.notEqual(student.learningClassMigration[1].sealedFile, 'archivo-nuevo');
+  assert.equal(rows.get(`${root}/students/otro`).learningClassMigration, undefined);
+  const visible = await (await post('school-pupil', { action: 'list', studentId: 'alumno', subject: 'Guitarra' })).json();
+  assert.equal(visible.entries.find(entry => entry.id === 'nuevo').sealedFile, undefined);
+  const file = await handler(new Request('https://example.test/api/seguimiento?studentId=alumno&subject=Guitarra&entryId=nuevo', {
+    headers: { Authorization: 'Bearer school-pupil' }
+  }));
+  assert.equal(file.status, 200);
+  assert.equal(await file.text(), 'fichero de prueba');
+  assert.deepEqual(await (await post('admin', { ...assignment, requestId: 'grupo', targetScope: 'class', targetStudentIds: [] })).json(), { count: 2 });
+  assert.deepEqual(rows.get(`${root}/students/otro`).learningClassMigration.map(entry => entry.id), ['grupo']);
+  assert.equal(rows.get(`${root}/students/futuro`).learningClassMigration, undefined);
+  assert.equal(rows.get(`${root}/students/recupera`).learningClassMigration, undefined);
 });

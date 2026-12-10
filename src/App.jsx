@@ -11,6 +11,7 @@ import { getStorage } from 'firebase/storage';
 import TeacherPortal from './components/TeacherPortal.jsx';
 import StudentPortal from './components/StudentPortal.jsx';
 import AdminPortal from './components/AdminPortal.jsx'; 
+import { closeFollowupFileSession, learningFollowupEnabled } from './components/learningFollowupClient.js';
 
 // --- CONFIGURACIÓN DE FIREBASE ---
 const firebaseConfig = {
@@ -305,6 +306,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    if (learningFollowupEnabled) closeFollowupFileSession().catch(() => {});
     setLoading(true);
     setAccessRole(null);
     setStaffProfile(null);

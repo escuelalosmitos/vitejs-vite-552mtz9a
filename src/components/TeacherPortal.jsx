@@ -14,6 +14,8 @@ import { readRecoveryAttendance } from './recoveryAttendance.js';
 import GymusikTeacher from './GymusikTeacher';
 import { retainGestionForAttendance, getMatchingAbsenceGestiones, getRelatedAbsenceTickets, getAbsenceAttendanceUpdate, findRecordedPresentAbsence } from './absenceAttendanceUtils.js';
 import { reconcileAttendedAbsence } from './absenceAttendanceReconciliation.js';
+import StudentLearningFollowup from './StudentLearningFollowup.jsx';
+import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClassPath, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
 
 const INSTRUMENTOS = ["Guitarra", "Canto", "Teclado", "Batería", "Bajo", "Ukelele", "Armónica", "Sensibilización", "Violín"];
 const LEGACY_CENTER_NAMES = ["Tarragona", "Reus"];
@@ -690,7 +692,7 @@ const NotesModalComponent = ({ notesModal, onClose, globalStudents, db, appId, s
 
   return (
     <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-lg w-full p-8 shadow-2xl relative">
+      <div className="bg-white rounded-3xl max-w-lg w-full p-6 md:p-8 shadow-2xl relative max-h-[90dvh] overflow-y-auto">
         <button onClick={onClose} className="absolute top-4 right-4 text-zinc-400 hover:text-black bg-zinc-100 p-2 rounded-full"><X className="w-5 h-5"/></button>
         <div className="flex items-center gap-3 text-indigo-600 mb-2">
           <FileText className="w-8 h-8" />
@@ -835,6 +837,7 @@ export default function TeacherPortal({ user, logout, db, auth, appId, ADMIN_EMA
   
   const [deadHourModal, setDeadHourModal] = useState(null);
   const [notesModal, setNotesModal] = useState(null);
+  const [followupStudent, setFollowupStudent] = useState(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [showResourceForm, setShowResourceForm] = useState(false);
   const [resourceForm, setResourceForm] = useState(EMPTY_RESOURCE_FORM);
@@ -4188,12 +4191,23 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
     await sendReportByEmail({ ...dailyForm, ...submissionData });
   };
 
-  const getResourceAssignableStudents = (session = currentSession) => {
+  const protectedResourcesEnabled = learningFollowupEnabled && !learningMigrationClassPath;
+  const personalResourceClass = protectedResourcesEnabled && currentSession?.refPath && currentSession.subject
+    && !isPunctualClass(currentSession);
+  const usePersonalResource = personalResourceClass && !resourceForm.id && resourceForm.targetScope !== 'teachers';
+
+  const hasCurrentFollowupSeat = (student, studentInfo) => (
+    isFixedClassStudent(student) && studentInfo.globalStatus !== 'baja'
+    && isStudentClassActiveForDate(student, studentInfo, getTodayLocalString())
+  );
+
+  const getResourceAssignableStudents = (session = currentSession, personal = false) => {
     const byId = new Map();
     const addStudent = (student = {}) => {
       if (!student?.id) return;
       const studentInfo = globalStudents.find(g => g.id === student.id) || {};
       if (studentInfo?.globalStatus === 'baja') return;
+      if (personal && !hasCurrentFollowupSeat(student, studentInfo)) return;
       const displayName = studentInfo?.useAlias && studentInfo?.alias
         ? studentInfo.alias
         : (studentInfo?.name || student.name || 'Alumno');
@@ -4201,8 +4215,10 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
     };
 
     (session?.formalTemplateStudents || []).forEach(addStudent);
-    (session?.students || []).forEach(addStudent);
-    (session?.nonComputableStudents || []).forEach(addStudent);
+    if (!personal) {
+      (session?.students || []).forEach(addStudent);
+      (session?.nonComputableStudents || []).forEach(addStudent);
+    }
 
     return Array.from(byId.values()).sort((a, b) => String(a.name).localeCompare(String(b.name)));
   };
@@ -4230,7 +4246,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
   };
 
   const openNewResourceForm = () => {
-    setResourceForm(EMPTY_RESOURCE_FORM);
+    setResourceForm({ ...EMPTY_RESOURCE_FORM, requestId: crypto.randomUUID() });
     setShowResourceForm(true);
   };
 
@@ -4262,12 +4278,14 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
     const title = resourceForm.title.trim();
     const url = resourceForm.url.trim();
     const safeUrl = getSafeClassResourceUrl(url);
+    const resources = Array.isArray(currentSession.resources) ? currentSession.resources : [];
+    const previousResource = resources.find(r => r.id === resourceForm.id) || {};
 
     if (!title) {
       showNotification({ type: 'error', text: 'Escribe un título para el recurso.' });
       return;
     }
-    if (!safeUrl) {
+    if (!safeUrl && (url || !previousResource.protectedFileId)) {
       showNotification({ type: 'error', text: 'Pega un enlace válido que empiece por http:// o https://.' });
       return;
     }
@@ -4277,18 +4295,33 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
     }
 
     setIsSavingResource(true);
+    if (usePersonalResource) {
+      try {
+        const { count } = await requestFollowup(user, {
+          action: 'assignResource', classPath: currentSession.refPath, requestId: resourceForm.requestId,
+          title, notes: resourceForm.notes.trim(), url: safeUrl, type: resourceForm.type,
+          targetScope: resourceForm.targetScope, targetStudentIds: resourceForm.targetStudentIds
+        });
+        resetResourceForm();
+        showNotification({ type: 'success', text: count === 1
+          ? 'Recurso añadido al seguimiento de 1 alumno.'
+          : `Recurso añadido al seguimiento de ${count} alumnos.` });
+      } catch (error) {
+        showNotification({ type: 'error', text: error.message });
+      } finally {
+        setIsSavingResource(false);
+      }
+      return;
+    }
     const now = new Date().toISOString();
     const assignableStudents = getResourceAssignableStudents(currentSession);
     const targetStudentIds = resourceForm.targetScope === 'students' ? (resourceForm.targetStudentIds || []) : [];
     const targetStudentNames = targetStudentIds
       .map(id => assignableStudents.find(s => s.id === id)?.name || globalStudents.find(s => s.id === id)?.name || '')
       .filter(Boolean);
-    const resources = Array.isArray(currentSession.resources) ? currentSession.resources : [];
-    const previousResource = resources.find(r => r.id === resourceForm.id) || {};
-
     const nextResource = {
       ...previousResource,
-      id: resourceForm.id || `resource-${Date.now()}`,
+      id: resourceForm.id || `resource-${crypto.randomUUID()}`,
       title,
       url: safeUrl,
       type: resourceForm.type || 'link',
@@ -4305,18 +4338,35 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
       updatedByName: getOfficialTeacherName()
     };
 
-    const nextResources = resourceForm.id
-      ? resources.map(resource => resource.id === resourceForm.id ? nextResource : resource)
-      : [...resources, nextResource];
-
     try {
-      await updateDoc(doc(db, currentSession.refPath), { resources: nextResources });
-      setCurrentSession(prev => prev ? { ...prev, resources: nextResources } : prev);
+      if (protectedResourcesEnabled && safeUrl && isGoogleDriveLink(safeUrl)) {
+        const protectedFile = await requestFollowup(user, { action: 'protectClass', classPath: currentSession.refPath, driveUrl: safeUrl });
+        nextResource.protectedFileId = protectedFile.id;
+        nextResource.url = '';
+      } else if (safeUrl) {
+        delete nextResource.protectedFileId;
+      }
+      const classReference = doc(db, currentSession.refPath);
+      const nextResources = await runTransaction(db, async transaction => {
+        const live = await transaction.get(classReference);
+        if (!live.exists()) throw new Error('La clase ya no está disponible.');
+        const currentResources = live.data().resources || [];
+        const version = currentResources.find(item => item.id === resourceForm.id);
+        if (resourceForm.id && (!version || version.updatedAt !== previousResource.updatedAt)) {
+          throw new Error('El recurso ha cambiado. Cierra el formulario y vuelve a abrirlo.');
+        }
+        const updated = resourceForm.id
+          ? currentResources.map(resource => resource.id === resourceForm.id ? nextResource : resource)
+          : [...currentResources, nextResource];
+        transaction.update(classReference, { resources: updated });
+        return updated;
+      });
+      setCurrentSession(prev => prev?.refPath === currentSession.refPath ? { ...prev, resources: nextResources } : prev);
       resetResourceForm();
       showNotification({ type: 'success', text: resourceForm.id ? 'Recurso actualizado.' : 'Recurso añadido a la clase.' });
     } catch (e) {
       console.error('Error al guardar recurso de clase', e);
-      showNotification({ type: 'error', text: 'No se pudo guardar el recurso.' });
+      showNotification({ type: 'error', text: protectedResourcesEnabled && isGoogleDriveLink(safeUrl) ? e.message : 'No se pudo guardar el recurso.' });
     } finally {
       setIsSavingResource(false);
     }
@@ -4347,7 +4397,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
     if (!currentSession) return null;
 
     const resources = Array.isArray(currentSession.resources) ? currentSession.resources : [];
-    const assignableStudents = getResourceAssignableStudents(currentSession);
+    const assignableStudents = getResourceAssignableStudents(currentSession, usePersonalResource);
 
     return (
       <div className="mt-8 pt-6 border-t border-zinc-100 space-y-4">
@@ -4357,7 +4407,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
               <LinkIcon className="w-4 h-4 text-black" /> Recursos de la clase
             </h3>
             <p className="text-[11px] font-bold text-zinc-400 uppercase tracking-widest mt-1">
-              Enlaces de Drive, PDFs, vídeos o audios asociados a esta clase.
+              {personalResourceClass ? 'Asigna recursos al seguimiento de tus alumnos.' : 'Enlaces de Drive, PDFs, vídeos o audios asociados a esta clase.'}
             </p>
           </div>
           <button
@@ -4372,7 +4422,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
         {resources.length === 0 ? (
           <div className="p-5 rounded-2xl border-2 border-dashed border-zinc-200 bg-zinc-50 text-center">
             <p className="text-xs font-black text-zinc-400 uppercase tracking-widest">Esta clase aún no tiene recursos añadidos.</p>
-            <p className="text-[11px] font-medium text-zinc-400 mt-1">Puedes enlazar carpetas o archivos de Google Drive sin subir nada a la plataforma.</p>
+            {!personalResourceClass && <p className="text-[11px] font-medium text-zinc-400 mt-1">Puedes enlazar carpetas o archivos de Google Drive sin subir nada a la plataforma.</p>}
           </div>
         ) : (
           <div className="space-y-3">
@@ -4393,6 +4443,11 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
                     {resource.notes && <p className="text-xs font-medium text-zinc-500 mt-1 whitespace-pre-wrap">{resource.notes}</p>}
                   </div>
                   <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto shrink-0">
+                    {resource.protectedFileId && (
+                      <button type="button" className="rounded-xl bg-black px-4 py-3 text-xs font-black text-white"
+                        onClick={() => openFollowupFile(user, { source: 'class', classPath: currentSession.refPath, entryId: resource.protectedFileId })
+                          .catch(error => showNotification({ type: 'error', text: error.message }))}>Abrir</button>
+                    )}
                     {safeUrl && (
                       <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="w-full sm:w-auto text-center bg-white border-2 border-zinc-200 text-black font-black py-3 px-4 rounded-xl uppercase text-[10px] tracking-widest hover:border-black transition-colors">
                         Abrir
@@ -4426,7 +4481,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Título</label>
-                <input value={resourceForm.title} onChange={e => setResourceForm({ ...resourceForm, title: e.target.value })} placeholder="Ej: Acordes abiertos nivel 1" className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black" />
+                <input value={resourceForm.title} maxLength={usePersonalResource ? 120 : undefined} onChange={e => setResourceForm({ ...resourceForm, title: e.target.value })} placeholder="Ej: Acordes abiertos nivel 1" className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black" />
               </div>
               <div>
                 <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Tipo</label>
@@ -4469,8 +4524,8 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             )}
 
             <div>
-              <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Notas internas opcionales</label>
-              <textarea value={resourceForm.notes} onChange={e => setResourceForm({ ...resourceForm, notes: e.target.value })} placeholder="Ej: Usar como tarea de esta semana..." className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-medium text-sm text-slate-800 min-h-[80px] resize-y focus:border-black" />
+              <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">{usePersonalResource ? 'Indicaciones para el alumno (opcional)' : 'Notas internas opcionales'}</label>
+              <textarea value={resourceForm.notes} maxLength={usePersonalResource ? 3000 : undefined} onChange={e => setResourceForm({ ...resourceForm, notes: e.target.value })} placeholder="Ej: Usar como tarea de esta semana..." className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-medium text-sm text-slate-800 min-h-[80px] resize-y focus:border-black" />
             </div>
 
             <div className="flex flex-col sm:flex-row gap-3 pt-2">
@@ -4745,6 +4800,28 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
     );
   };
 
+  const renderStudentCardActions = (student, mobile) => {
+    const button = mobile ? 'p-2 rounded-lg' : 'p-3 rounded-xl';
+    const showFollowup = personalResourceClass || (learningFollowupEnabled && learningMigrationClassPath
+      && currentSession?.refPath === learningMigrationClassPath);
+    const formalSeat = showFollowup && isFixedClassStudent(student)
+      && currentSession.formalTemplateStudents?.find(item => item.id === student.id);
+    const canOpenFollowup = formalSeat && hasCurrentFollowupSeat(formalSeat, globalStudents.find(item => item.id === student.id) || {});
+    return (
+      <div className={mobile ? 'flex shrink-0 gap-1 sm:hidden' : 'hidden sm:flex shrink-0 items-center gap-1'}>
+        {canOpenFollowup && <button type="button" title="Seguimiento individual" aria-label="Seguimiento individual"
+          onClick={() => setFollowupStudent({ student, session: currentSession })}
+          className={`${button} text-emerald-700 hover:bg-emerald-50 transition-colors`}>
+          <BookOpen className="w-5 h-5" />
+        </button>}
+        <button type="button" onClick={() => setNotesModal(student)} title="Ficha interna del alumno" aria-label="Ficha interna del alumno"
+          className={`${button} text-indigo-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors`}>
+          <FileText className="w-5 h-5" />
+        </button>
+      </div>
+    );
+  };
+
   const renderAttendanceStudentCard = (student) => {
     const globalSt = globalStudents.find(g => g.id === student.id);
     const displayEmail = globalSt?.email || student.email;
@@ -4803,11 +4880,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             )}
           </div>
 
-          <div className="flex gap-2 sm:hidden">
-            <button onClick={() => setNotesModal(student)} className="p-2 rounded-lg text-indigo-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors" title="Ficha Interna">
-              <FileText className="w-5 h-5" />
-            </button>
-          </div>
+          {renderStudentCardActions(student, true)}
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -4830,11 +4903,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
           )}
         </div>
 
-        <div className="hidden sm:flex items-center gap-2">
-          <button onClick={() => setNotesModal(student)} className="p-3 rounded-xl text-indigo-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors" title="Ficha Interna del Alumno">
-            <FileText className="w-5 h-5" />
-          </button>
-        </div>
+        {renderStudentCardActions(student, false)}
       </div>
     );
   };
@@ -4909,11 +4978,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             )}
           </div>
 
-          <div className="flex gap-2 sm:hidden">
-            <button onClick={() => setNotesModal(student)} className="p-2 rounded-lg text-indigo-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors" title="Ficha Interna">
-              <FileText className="w-5 h-5" />
-            </button>
-          </div>
+          {renderStudentCardActions(student, true)}
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -4922,11 +4987,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
           </div>
         </div>
 
-        <div className="hidden sm:flex items-center gap-2">
-          <button onClick={() => setNotesModal(student)} className="p-3 rounded-xl text-indigo-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors" title="Ficha Interna del Alumno">
-            <FileText className="w-5 h-5" />
-          </button>
-        </div>
+        {renderStudentCardActions(student, false)}
       </div>
     );
   };
@@ -5002,6 +5063,25 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
           onClose={() => setNotesModal(null)}
           showNotification={showNotification}
         />
+      )}
+      {followupStudent && (
+        <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-label={`Seguimiento individual de ${followupStudent.student.name}`}
+            onKeyDown={event => { if (event.key === 'Escape') setFollowupStudent(null); }}
+            className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl relative max-h-[90dvh] overflow-y-auto">
+            <button type="button" autoFocus aria-label="Cerrar seguimiento" onClick={() => setFollowupStudent(null)}
+              className="absolute top-4 right-4 text-zinc-500 hover:text-black bg-zinc-100 p-2 rounded-full">
+              <X className="w-5 h-5" />
+            </button>
+            <p className="text-sm font-bold text-slate-800 mb-4 pr-10 uppercase tracking-widest">{followupStudent.student.name} · {followupStudent.session.subject}</p>
+            <StudentLearningFollowup user={user} studentId={followupStudent.student.id}
+              classPath={followupStudent.session.refPath} subject={followupStudent.session.subject}
+              readOnly={Boolean(learningMigrationClassPath)}
+              resources={(followupStudent.session.resources || []).filter(resource => (resource.protectedFileId || isGoogleDriveLink(resource.url))
+                && resource.targetScope !== 'teachers' && resource.visibleToStudents !== false
+                && (resource.targetScope !== 'students' || resource.targetStudentIds?.includes(followupStudent.student.id)))} />
+          </div>
+        </div>
       )}
 
       {renderRulesModal()}

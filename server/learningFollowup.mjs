@@ -368,7 +368,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
         }
         return reply({ error: error.message }, error.status);
       }
-      console.error('Error de seguimiento', error?.code || error?.name);
+      console.error('Error de seguimiento', error?.phase || '', error?.code || error?.name);
       return reply({ error: 'No se ha podido completar la operación. Inténtalo de nuevo.' }, 503);
     }
   };

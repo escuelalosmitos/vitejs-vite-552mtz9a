@@ -31,6 +31,49 @@ const inflate = document => Object.fromEntries(Object.entries(document.fields ||
 const serialize = data => ({ fields: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, { stringValue: value }])) });
 const eq = (fieldPath, value, op = 'EQUAL') => ({ fieldFilter: { field: { fieldPath }, op, value: { stringValue: value } } });
 
+export function assignmentWriter({ documents, readDocument, commit }) {
+  return async operation => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const versions = new Map();
+      const modified = new Set();
+      const writes = [];
+      const get = async path => {
+        const document = await readDocument(path, true);
+        if (document && typeof document.updateTime !== 'string') throw new Error('Firestore omitted the document version');
+        versions.set(path, document ? { updateTime: document.updateTime } : { exists: false });
+        return document ? inflate(document) : null;
+      };
+      const append = (path, entry) => {
+        const currentDocument = versions.get(path);
+        if (!currentDocument?.updateTime) throw new Error('Firestore assignment requires a previously read student');
+        modified.add(path);
+        writes.push({
+          transform: { document: `${documents}/${path}`, fieldTransforms: [{ fieldPath: 'learningClassMigration',
+            appendMissingElements: { values: [{ mapValue: serialize(entry) }] } }] }, currentDocument
+        });
+      };
+      const create = (path, entry) => {
+        modified.add(path);
+        writes.push({ update: { name: `${documents}/${path}`, ...serialize(entry) }, currentDocument: { exists: false } });
+      };
+
+      const result = await operation(get, append, create);
+      if (!writes.length) return result;
+      // Like the web SDK, verify the versions of documents that were read but not modified.
+      for (const [path, currentDocument] of versions) {
+        if (!modified.has(path)) writes.push({ verify: `${documents}/${path}`, currentDocument });
+      }
+      try {
+        await commit({ writes });
+        return result;
+      } catch (error) {
+        if (!['ABORTED', 'ALREADY_EXISTS', 'FAILED_PRECONDITION'].includes(error?.reason)) throw error;
+      }
+    }
+    throw new LearningError(409, 'El grupo o una ficha cambió durante el guardado. Vuelve a intentarlo.');
+  };
+}
+
 export function firebaseTokenVerifier(project, fetchCertificates = fetch) {
   const client = new OAuth2Client();
   const issuer = `https://securetoken.google.com/${project}`;
@@ -345,49 +388,31 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
       ...options, headers: { Authorization: `Bearer ${token}`, ...(options.body && { 'Content-Type': 'application/json' }) },
       signal: AbortSignal.timeout(10000)
     });
-    async function readAsStudent(path) {
+    async function readUserDocument(path, strict = false) {
       const response = await userFetch(documentUrl(path));
-      if ([401, 403, 404].includes(response.status)) return null;
-      if (!response.ok) throw Object.assign(new Error(`Firestore request: ${response.status}`), { code: response.status });
-      return inflate(await response.json());
+      if (response.status === 404 || (!strict && [401, 403].includes(response.status))) return null;
+      if (!response.ok) throw Object.assign(new Error('Firestore document read failed'), { code: response.status, phase: 'firestore-read' });
+      return response.json();
+    }
+    async function readAsStudent(path) {
+      const document = await readUserDocument(path);
+      return document ? inflate(document) : null;
     }
     if (migration) {
       const migrationAssignments = Boolean(verification && env.VITE_LEARNING_PILOT_ASSIGNMENTS === 'true');
-      async function postToFirestore(action, body) {
-        const response = await userFetch(`${database}:${action}`, { method: 'POST', body: JSON.stringify(body) });
-        if (!response.ok) throw Object.assign(new Error(`Firestore ${action}: ${response.status}`), { code: response.status });
-        return response.json();
-      }
-      async function inTransaction(operation) {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const { transaction } = await postToFirestore('beginTransaction', {});
-          const writes = [];
-          try {
-            const result = await operation(async path => {
-              const rows = await postToFirestore('batchGet', { documents: [`${documents}/${path}`], transaction });
-              const document = rows.find(row => row.found)?.found;
-              return document ? inflate(document) : null;
-            }, (path, entry) => {
-              writes.push({
-                transform: { document: `${documents}/${path}`, fieldTransforms: [{ fieldPath: 'learningClassMigration',
-                  appendMissingElements: { values: [{ mapValue: serialize(entry) }] } }] }, currentDocument: { exists: true }
-              });
-            }, (path, entry) => {
-              writes.push({ update: { name: `${documents}/${path}`, ...serialize(entry) }, currentDocument: { exists: false } });
-            });
-            if (writes.length) await postToFirestore('commit', { transaction, writes });
-            else await postToFirestore('rollback', { transaction });
-            return result;
-          } catch (error) {
-            await postToFirestore('rollback', { transaction }).catch(() => {});
-            if (error.code !== 409 || attempt === 2) throw error;
-          }
+      async function commit(body) {
+        const response = await userFetch(`${database}:commit`, { method: 'POST', body: JSON.stringify(body) });
+        if (!response.ok) {
+          const error = await response.json().catch(() => null);
+          throw Object.assign(new Error('Firestore assignment commit failed'), {
+            code: response.status, phase: 'firestore-save', reason: error?.error?.status
+          });
         }
-        throw new LearningError(409, 'El recurso ha cambiado durante el guardado. Vuelve a intentarlo.');
       }
       return createLearningHandler({
         store: migrationStore(migration, readAsStudent, {
-          sealKey: verification?.sealKey, inTransaction: migrationAssignments ? inTransaction : undefined
+          sealKey: verification?.sealKey,
+          inTransaction: migrationAssignments ? assignmentWriter({ documents, readDocument: readUserDocument, commit }) : undefined
         }), drive, migrationClassPath: migration.classPath, migrationAssignments, verifyToken
       })(request);
     }

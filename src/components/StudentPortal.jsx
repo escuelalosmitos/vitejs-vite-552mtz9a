@@ -24,6 +24,8 @@ import GymusikStudent from './GymusikStudent';
 import VacationClassCard from './VacationClassCard.jsx';
 import TeacherContactCard from './TeacherContactCard.jsx';
 import StudentInbox from './StudentInbox.jsx';
+import StudentLearningFollowup from './StudentLearningFollowup.jsx';
+import { learningFollowupEnabled, openFollowupFile } from './learningFollowupClient.js';
 import { getGymusikInstruments } from './gymusikUtils.js';
 import { getExpansionStartDate, getPublicExpansionClasses, compareClassWeekdayAndTime } from './classExpansionUtils.js';
 import { describeCancellation } from './schoolWorkflowUtils.js';
@@ -816,6 +818,7 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
   const [catalogMitoboxRelocations, setCatalogMitoboxRelocations] = useState([]);
   const [maintenancePeriods, setMaintenancePeriods] = useState([]);
   const [activeTab, setActiveTab] = useState('home');
+  const [protectedFileError, setProtectedFileError] = useState('');
   const [notification, setNotification] = useState(null);
   const [showNotificationTray, setShowNotificationTray] = useState(false);
   const [showPersonalInbox, setShowPersonalInbox] = useState(false);
@@ -1917,7 +1920,7 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
     const studentId = String(profile?.id || '');
 
     return resources.filter(resource => {
-      if (!getSafeAnnouncementUrl(resource.url)) return false;
+      if (!resource.protectedFileId && !getSafeAnnouncementUrl(resource.url)) return false;
       if (resource.visibleToStudents === false) return false;
       if (resource.targetScope === 'teachers') return false;
 
@@ -1942,8 +1945,8 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
     setExpandedClassTasks(prev => ({ ...prev, [panelKey]: !prev[panelKey] }));
   };
 
-  const renderClassTasksResources = ({ clase = {}, resources = [], hasNotes = false, panelKey = '', expanded = false, variant = 'dark', showEmpty = false }) => {
-    if (!hasNotes && resources.length === 0 && !showEmpty) return null;
+  const renderClassTasksResources = ({ clase = {}, resources = [], hasNotes = false, hasPersonalFollowup = false, panelKey = '', expanded = false, variant = 'dark', showEmpty = false }) => {
+    if (!hasNotes && resources.length === 0 && !showEmpty && !hasPersonalFollowup) return null;
 
     const styles = {
       dark: {
@@ -1996,6 +1999,7 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
     const summaryParts = [];
     if (hasNotes) summaryParts.push('tareas');
     if (resources.length > 0) summaryParts.push(resourceCountLabel);
+    if (hasPersonalFollowup) summaryParts.push('seguimiento');
 
     return (
       <div className={styles.wrapper || 'mb-8'}>
@@ -2017,7 +2021,10 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
 
         {expanded && (
           <div className={`mt-3 p-5 rounded-2xl border animate-in fade-in slide-in-from-top-1 duration-200 ${styles.panel || ''}`}>
-            {!hasNotes && resources.length === 0 && <p className="text-sm">No tienes tareas ni recursos pendientes en esta clase.</p>}
+            {!hasNotes && resources.length === 0 && !hasPersonalFollowup && <p className="text-sm">No tienes tareas ni recursos pendientes en esta clase.</p>}
+            {hasPersonalFollowup && <div className={hasNotes || resources.length > 0 ? 'mb-5' : ''}>
+              <StudentLearningFollowup key={`${profile.id}:${clase.subject}`} user={user} studentId={profile.id} subject={clase.subject} />
+            </div>}
             {hasNotes && (
               <div>
                 <h4 className={`flex items-center gap-2 text-[10px] font-black uppercase tracking-widest mb-2 ${styles.title || ''}`}>
@@ -2035,6 +2042,20 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
                 <div className="space-y-3">
                   {resources.map((resource, resourceIndex) => {
                     const safeUrl = getSafeAnnouncementUrl(resource.url);
+                    if (resource.protectedFileId) {
+                      return <button type="button" key={resource.id} className={`w-full flex items-center justify-between gap-3 p-3 rounded-xl border text-left ${styles.resourceCard || ''}`}
+                        onClick={() => {
+                          setProtectedFileError('');
+                          openFollowupFile(user, { source: 'class', studentId: profile.id, classPath: getClassRefPath(clase), entryId: resource.protectedFileId })
+                            .catch(error => setProtectedFileError(error.message));
+                        }}>
+                        <span className="min-w-0">
+                          <span className="block font-bold">{resource.title || 'Recurso sin título'}</span>
+                          {resource.notes && <span className="block whitespace-pre-wrap text-xs">{resource.notes}</span>}
+                        </span>
+                        <span className={`shrink-0 rounded-xl px-3 py-2 ${styles.cta || ''}`}>Abrir</span>
+                      </button>;
+                    }
                     return (
                       <a
                         key={resource.id || `${resource.title || 'recurso'}-${resourceIndex}`}
@@ -6533,6 +6554,7 @@ END:VCALENDAR`;
         
         {activeTab === 'home' && (
           <div className="space-y-6">
+            {protectedFileError && <p role="alert" className="text-sm font-bold text-red-700">{protectedFileError}</p>}
             
             <div className="bg-white border-2 border-zinc-100 rounded-3xl p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shadow-sm">
               <div>
@@ -6677,6 +6699,8 @@ END:VCALENDAR`;
                 const hasVisibleClassNotes = Boolean(String(clase.notes || '').trim()) && !isRecoveryClassForMe;
                 const tasksPanelKey = getClassTasksPanelKey(clase, idx);
                 const isTasksPanelExpanded = expandedClassTasks[tasksPanelKey] === true;
+                const hasPersonalFollowup = learningFollowupEnabled && clase.subject && fixedMyClasses.includes(assignedClass)
+                  && isStudentEntryActiveOnDate(getStudentEntryInClass(assignedClass, profile.id) || {}, profile);
 
                 if (holidayMatch) {
                   const isFestivo = holidayMatch.type === 'festivo';
@@ -6685,7 +6709,7 @@ END:VCALENDAR`;
                       nextTeachingClass={getNextClassScheduleInfo(assignedClass, { forVacationCard: true, skipNonTeachingDays: true, afterDate: classInfo.dateStr })}
                       vacationDates={globalSettings.vacaciones} clock={pollClock}
                       onCalendar={() => setActiveTab('calendar')} onContract={() => setShowContract(true)}
-                      tasks={renderClassTasksResources({ clase, resources: visibleClassResources, hasNotes: hasVisibleClassNotes, panelKey: tasksPanelKey, expanded: isTasksPanelExpanded, variant: 'holidayPurple', showEmpty: true })}>
+                      tasks={renderClassTasksResources({ clase, resources: visibleClassResources, hasNotes: hasVisibleClassNotes, hasPersonalFollowup, panelKey: tasksPanelKey, expanded: isTasksPanelExpanded, variant: 'holidayPurple', showEmpty: true })}>
                       {announcedTemporaryClassChange && <div className="mt-4 rounded-xl border border-violet-200 bg-violet-50 p-3 text-xs text-violet-900">
                         <p className="font-black">{sessionTemporaryClassChange ? 'Horario temporal' : 'Cambio temporal programado'} · {getTemporaryClassChangePeriodLabel(announcedTemporaryClassChange)}</p>
                         {upcomingTemporaryClassChange && <p className="mt-2">Nuevo horario: {getDayName(upcomingTemporaryClassChange.dayOfWeek)} {upcomingTemporaryClassChange.time || ''}h · {getClassCenterName(upcomingLocation)}{getClassRoomName(upcomingLocation) ? ` (${getClassRoomName(upcomingLocation)})` : ''}{upcomingTemporaryClassChange.teacher ? ` · Prof. ${upcomingTemporaryClassChange.teacher}` : ''}</p>}
@@ -6724,6 +6748,7 @@ END:VCALENDAR`;
                         clase,
                         resources: visibleClassResources,
                         hasNotes: hasVisibleClassNotes,
+                        hasPersonalFollowup,
                         panelKey: tasksPanelKey,
                         expanded: isTasksPanelExpanded,
                         variant: isFestivo ? 'holidayRed' : 'holidayPurple'
@@ -6781,6 +6806,7 @@ END:VCALENDAR`;
                         clase,
                         resources: visibleClassResources,
                         hasNotes: hasVisibleClassNotes,
+                        hasPersonalFollowup,
                         panelKey: tasksPanelKey,
                         expanded: isTasksPanelExpanded,
                         variant: isCongelado ? 'frozen' : 'dark'

@@ -1,0 +1,119 @@
+import { useCallback, useEffect, useState } from 'react';
+import { openFollowupFile, requestFollowup } from './learningFollowupClient.js';
+
+const button = 'rounded-xl border border-zinc-200 px-3 py-2 text-sm font-bold text-slate-800 hover:bg-zinc-100 disabled:opacity-50';
+const field = 'w-full rounded-xl border border-zinc-200 bg-white p-3 text-sm text-slate-800';
+const formatDate = value => new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value));
+
+export default function StudentLearningFollowup({ user, studentId, classPath, subject, resources = [] }) {
+  const [params, setParams] = useState(null);
+  const [entries, setEntries] = useState([]);
+  const [cursor, setCursor] = useState('');
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const [writing, setWriting] = useState(false);
+  const [requestId, setRequestId] = useState('');
+
+  const load = useCallback(async (archived, pageCursor = '', signal) => {
+    setBusy(true);
+    setWriting(false);
+    setError('');
+    const next = { studentId, classPath, subject, archived };
+    try {
+      const data = await requestFollowup(user, { ...next, action: 'list', cursor: pageCursor }, signal);
+      if (signal?.aborted) return;
+      setParams(next);
+      setEntries(items => pageCursor ? [...items, ...data.entries] : data.entries);
+      setCursor(data.cursor);
+    } catch (err) {
+      if (!signal?.aborted) setError(err.message);
+    } finally {
+      if (!signal?.aborted) setBusy(false);
+    }
+  }, [user, studentId, classPath, subject]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    load(false, '', controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  async function save(event) {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    setBusy(true);
+    setError('');
+    try {
+      await requestFollowup(user, { ...params, ...values, action: 'add', requestId });
+      await load(false);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  async function archive(entry) {
+    setBusy(true);
+    setError('');
+    try {
+      await requestFollowup(user, { ...params, action: 'archive', entryId: entry.id, archived: !entry.archivedAt });
+      setEntries(items => items.filter(item => item.id !== entry.id));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-4 text-slate-800">
+      <h3 className="font-black">{classPath ? 'Seguimiento individual' : 'Mi seguimiento'}</h3>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={button} disabled={busy} aria-pressed={params?.archived === false} onClick={() => load(false)}>Pendientes</button>
+        <button type="button" className={button} disabled={busy} aria-pressed={params?.archived === true} onClick={() => load(true)}>Archivados</button>
+        {classPath && params && !writing && <button type="button" className={button} disabled={busy} onClick={() => {
+          setRequestId(crypto.randomUUID());
+          setWriting(true);
+        }}>Añadir anotación</button>}
+      </div>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {writing && <form className="space-y-3" onSubmit={save}>
+        <label className="block text-sm font-bold">Título<input className={field} name="title" required maxLength={120} /></label>
+        <label className="block text-sm font-bold">Indicaciones para el alumno<textarea className={field} name="notes" rows={3} maxLength={3000} /></label>
+        {resources.length > 0 && <label className="block text-sm font-bold">Reutilizar un recurso de la clase
+          <select name="classResourceId" className={field}>
+            <option value="">Selecciona un recurso</option>
+            {resources.map(resource => <option key={resource.id} value={resource.id}>{resource.title}</option>)}
+          </select>
+        </label>}
+        <label className="block text-sm font-bold">Enlace al archivo restringido de Drive
+          <input className={field} name="driveUrl" type="url" maxLength={500} placeholder="Opcional si eliges un recurso de la clase" />
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" className={button} disabled={busy}>Guardar anotación</button>
+          <button type="button" className={button} disabled={busy} onClick={() => setWriting(false)}>Cancelar</button>
+        </div>
+      </form>}
+      {busy && <p role="status" className="text-sm text-zinc-600">Cargando seguimiento…</p>}
+      {params && entries.length === 0 && !busy && <p className="text-sm">Todavía no hay anotaciones {params.archived ? 'archivadas' : 'pendientes'}.</p>}
+      <ul className="divide-y divide-zinc-200">
+        {entries.map(entry => <li key={entry.id} className="space-y-2 py-3">
+          <p className="font-bold">{entry.title}</p>
+          <p className="text-xs text-zinc-600">{entry.author} · {formatDate(entry.createdAt)}</p>
+          {entry.notes && <p className="whitespace-pre-wrap break-words text-sm">{entry.notes}</p>}
+          <div className="flex flex-wrap gap-2">
+            {entry.resourceType && <button type="button" className={button} onClick={() => {
+              setError('');
+              openFollowupFile(user, { studentId, classPath, subject, entryId: entry.id }).catch(err => setError(err.message));
+            }}>Abrir recurso</button>}
+            {entry.externalUrl && <a className={button} href={entry.externalUrl} target="_blank" rel="noopener noreferrer">Abrir enlace externo</a>}
+            {classPath && <button type="button" className={button} disabled={busy} onClick={() => archive(entry)}>
+              {entry.archivedAt ? 'Volver a pendientes' : 'Archivar'}
+            </button>}
+          </div>
+        </li>)}
+      </ul>
+      {cursor && <button type="button" className={button} disabled={busy} onClick={() => load(params.archived, cursor)}>Ver más</button>}
+    </section>
+  );
+}

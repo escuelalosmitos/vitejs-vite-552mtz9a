@@ -1,0 +1,250 @@
+import { getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getVercelOidcToken } from '@vercel/oidc';
+import { ExternalAccountClient } from 'google-auth-library';
+import { createLearningHandler, LearningError } from './learningFollowup.mjs';
+
+const appPath = 'artifacts/default-app-id';
+const scopes = ['https://www.googleapis.com/auth/datastore', 'https://www.googleapis.com/auth/drive.readonly'];
+const identifier = /^[A-Za-z0-9_-]+$/;
+const allowedTypes = new Set([
+  'application/pdf', 'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/x-wav',
+  'video/mp4', 'video/webm', 'image/jpeg', 'image/png', 'image/webp'
+]);
+const exportAsPdf = new Set([
+  'application/vnd.google-apps.document', 'application/vnd.google-apps.spreadsheet',
+  'application/vnd.google-apps.presentation'
+]);
+const driveError = () => new LearningError(422, 'El archivo debe ser compatible, estar restringido y pertenecer a la carpeta de recursos protegidos.');
+
+const decode = field => {
+  if ('mapValue' in field) return Object.fromEntries(Object.entries(field.mapValue.fields || {}).map(([key, value]) => [key, decode(value)]));
+  if ('arrayValue' in field) return (field.arrayValue.values || []).map(decode);
+  if ('integerValue' in field) return Number(field.integerValue);
+  return Object.values(field)[0];
+};
+const inflate = document => Object.fromEntries(Object.entries(document.fields || {}).map(([key, value]) => [key, decode(value)]));
+// New entries contain scalar strings only. Keep the Drive reference in the server-only document.
+const serialize = data => ({ fields: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, { stringValue: value }])) });
+const eq = (fieldPath, value, op = 'EQUAL') => ({ fieldFilter: { field: { fieldPath }, op, value: { stringValue: value } } });
+
+export function googleLearningHandler(env) {
+  const project = env.LEARNING_GCP_PROJECT_ID;
+  const projectNumber = env.LEARNING_GCP_PROJECT_NUMBER;
+  const pool = env.LEARNING_GCP_POOL;
+  const provider = env.LEARNING_GCP_PROVIDER;
+  const identity = env.LEARNING_SERVICE_ACCOUNT;
+  const pilotStudentId = env.LEARNING_PILOT_STUDENT_ID;
+  const pilotClassPath = env.LEARNING_PILOT_CLASS_PATH;
+  const pilotFileId = env.LEARNING_PILOT_FILE_ID;
+  const previewOnly = pilotClassPath !== undefined || pilotFileId !== undefined;
+  if (![project, projectNumber, pool, provider].every(value => value && identifier.test(value))
+    || (pilotStudentId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(pilotStudentId))
+    || !/^[\w-]+@[\w.-]+\.iam\.gserviceaccount\.com$/.test(identity || '')) return null;
+  if (previewOnly && (env.VERCEL_ENV !== 'preview' || !pilotStudentId || !identifier.test(pilotFileId || '')
+    || !/^artifacts\/default-app-id\/users\/[\w-]+\/recurringClasses\/[\w-]+$/.test(pilotClassPath || ''))) return null;
+
+  const audience = `//iam.googleapis.com/projects/${projectNumber}/locations/global/workloadIdentityPools/${pool}/providers/${provider}`;
+  const authClient = ExternalAccountClient.fromJSON({
+    type: 'external_account', audience,
+    subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+    token_url: 'https://sts.googleapis.com/v1/token',
+    service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${identity}:generateAccessToken`,
+    subject_token_supplier: { getSubjectToken: () => getVercelOidcToken() },
+    scopes: previewOnly ? ['https://www.googleapis.com/auth/drive.readonly'] : scopes
+  });
+  const authApp = getApps().find(app => app.name === 'learning-followup')
+    || initializeApp({ projectId: project }, 'learning-followup');
+
+  async function google(url, { method = 'GET', body, range, signal, ...options } = {}) {
+    const { token } = await authClient.getAccessToken();
+    if (!token) throw new Error('Missing service access token');
+    return fetch(url, {
+      ...options, method, signal: signal || AbortSignal.timeout(15000),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(range ? { Range: range } : {})
+      },
+      body: body ? JSON.stringify(body) : undefined
+    });
+  }
+
+  const documents = `projects/${project}/databases/(default)/documents`;
+  const database = `https://firestore.googleapis.com/v1/${documents}`;
+  const documentUrl = path => `${database}/${path.split('/').map(encodeURIComponent).join('/')}`;
+  const json = async (url, opts, allowMissing = false) => {
+    const response = await google(url, opts);
+    if (allowMissing && response.status === 404) return null;
+    if (!response.ok) {
+      const error = new Error(`Firestore request: ${response.status}`);
+      error.code = response.status;
+      throw error;
+    }
+    return response.json();
+  };
+  const query = async (parent, structuredQuery) => {
+    const queryParent = parent ? documentUrl(parent) : database;
+    const rows = await json(`${queryParent}:runQuery`, { method: 'POST', body: { structuredQuery } });
+    const prefix = '/documents/';
+    return rows.filter(row => row.document).map(({ document }) => ({
+      ...inflate(document), path: document.name.slice(document.name.indexOf(prefix) + prefix.length)
+    }));
+  };
+
+  const store = {
+    async get(path) {
+      const document = await json(documentUrl(path), undefined, true);
+      return document ? inflate(document) : null;
+    },
+    async transaction(operation) {
+      const { transaction } = await json(`${database}:beginTransaction`, { method: 'POST', body: {} });
+      const writes = [];
+      try {
+        const result = await operation({
+          async get(path) {
+            const params = new URLSearchParams({ transaction });
+            const document = await json(`${documentUrl(path)}?${params}`, undefined, true);
+            return document ? inflate(document) : null;
+          },
+          create(path, entry) {
+            writes.push({
+              update: { name: `${documents}/${path}`, ...serialize(entry) },
+              currentDocument: { exists: false }
+            });
+          }
+        });
+        await json(`${database}:commit`, { method: 'POST', body: { transaction, writes } });
+        return result;
+      } catch (error) {
+        await google(`${database}:rollback`, { method: 'POST', body: { transaction } }).catch(() => {});
+        throw error;
+      }
+    },
+    async list(path, limit, cursor, archived) {
+      const sortField = archived ? 'archivedAt' : 'createdAt';
+      const structuredQuery = {
+        from: [{ collectionId: 'learningEntries' }],
+        where: eq('archivedAt', '', archived ? 'GREATER_THAN' : 'EQUAL'),
+        orderBy: [sortField, '__name__'].map(fieldPath => ({ field: { fieldPath }, direction: 'DESCENDING' })),
+        limit: limit + 1
+      };
+      if (cursor) {
+        if (typeof cursor !== 'string' || cursor.length > 300) throw new LearningError(400, 'Página no válida.');
+        const [date, id] = cursor.split('|');
+        if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(date) || !identifier.test(id || '')) {
+          throw new LearningError(400, 'Página no válida.');
+        }
+        structuredQuery.startAt = { before: false, values: [
+          { stringValue: date },
+          { referenceValue: `projects/${project}/databases/(default)/documents/${path}/${id}` }
+        ] };
+      }
+      const rows = await query(path.slice(0, -'/learningEntries'.length), structuredQuery);
+      const items = rows.slice(0, limit);
+      const last = items.at(-1);
+      return { items, cursor: last && rows.length > limit ? `${last[sortField]}|${last.id}` : '' };
+    },
+    classes: studentId => query('', {
+      from: [{ collectionId: 'recurringClasses', allDescendants: true }],
+      where: eq('studentIds', studentId, 'ARRAY_CONTAINS')
+    }),
+    cancellations: studentId => query(appPath, {
+      from: [{ collectionId: 'gestiones' }], where: eq('studentId', studentId)
+    }).then(items => items.filter(item => ['baja', 'baja_servicios'].includes(item.type))),
+    create: (path, entry) => json(`${documentUrl(path)}?documentId=${encodeURIComponent(entry.id)}`, { method: 'POST', body: serialize(entry) }),
+    update: (path, patch) => {
+      const params = new URLSearchParams(Object.keys(patch).map(key => ['updateMask.fieldPaths', key]));
+      params.set('currentDocument.exists', 'true');
+      return json(`${documentUrl(path)}?${params}`, { method: 'PATCH', body: serialize(patch) });
+    }
+  };
+
+  const folder = env.LEARNING_DRIVE_FOLDER;
+  const driveReaders = new Set([identity, ...(env.LEARNING_DRIVE_ALLOWED_READERS || '').split(',')]
+    .map(email => email.trim().toLowerCase()).filter(Boolean));
+  const driveBase = 'https://www.googleapis.com/drive/v3/files';
+  const drive = {
+    async check(fileId) {
+      if (!folder || !identifier.test(folder)) throw new LearningError(503, 'El acceso a Drive todavía no está activado.');
+      const file = `${driveBase}/${encodeURIComponent(fileId)}`;
+      const meta = new URLSearchParams({ fields: 'parents,trashed,mimeType,capabilities(canDownload)', supportsAllDrives: 'true' });
+      const response = await google(`${file}?${meta}`);
+      if (!response.ok) throw driveError();
+      const data = await response.json();
+      const needsExport = exportAsPdf.has(data.mimeType);
+      if (data.trashed || !data.parents?.includes(folder) || !data.capabilities?.canDownload
+        || (!needsExport && !allowedTypes.has(data.mimeType))) throw driveError();
+
+      // Check both the assigned file and its configured parent, including inherited sharing reported by Drive.
+      for (const id of [fileId, folder]) {
+        const params = new URLSearchParams({
+          fields: 'nextPageToken,permissions(type,emailAddress,deleted,view)',
+          supportsAllDrives: 'true',
+          includePermissionsForView: 'published'
+        });
+        do {
+          const permissionsResponse = await google(`${driveBase}/${encodeURIComponent(id)}/permissions?${params}`);
+          if (!permissionsResponse.ok) throw driveError();
+          const result = await permissionsResponse.json();
+          if (!Array.isArray(result.permissions) || result.permissions.some(permission => !permission.deleted
+            && (permission.view === 'published' || permission.type !== 'user'
+              || !driveReaders.has(permission.emailAddress?.toLowerCase())))) throw driveError();
+          if (!result.nextPageToken) break;
+          params.set('pageToken', result.nextPageToken);
+        } while (true);
+      }
+      return { mimeType: needsExport ? 'application/pdf' : data.mimeType, needsExport };
+    },
+    open(id, range, signal, file) {
+      const path = `${driveBase}/${encodeURIComponent(id)}`;
+      if (file.needsExport) return google(`${path}/export?mimeType=application%2Fpdf`, { signal });
+      return google(`${path}?alt=media&supportsAllDrives=true`, { range, signal });
+    }
+  };
+
+  const verifyToken = token => getAuth(authApp).verifyIdToken(token);
+  if (!previewOnly) return createLearningHandler({ store, drive, pilotStudentId, verifyToken });
+
+  const example = {
+    id: 'documento-piloto', title: 'Documento de prueba de Drive', notes: '',
+    author: 'Escuela Los Mitos', createdAt: '2026-12-10T00:00:00.000Z',
+    archivedAt: '', resourceType: 'application/pdf', audience: 'class', fileId: pilotFileId
+  };
+  return request => {
+    const token = request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9._-]+)$/)?.[1]
+      || request.headers.get('cookie')?.match(/(?:^|;\s*)los_mitos_recursos=([A-Za-z0-9._-]+)(?:;|$)/)?.[1];
+    let subject = '';
+    async function readAsStudent(path) {
+      const response = await fetch(documentUrl(path), {
+        headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000)
+      });
+      if ([401, 403, 404].includes(response.status)) return null;
+      if (!response.ok) throw new Error(`Firestore request: ${response.status}`);
+      return inflate(await response.json());
+    }
+
+    const ownStudent = `${appPath}/students/${pilotStudentId}`;
+    const personalPrefix = `${ownStudent}/learningProfiles/`;
+    const pilotStore = {
+      async get(path) {
+        if (path === ownStudent || path.startsWith(`${appPath}/access/`)) return readAsStudent(path);
+        if (path.startsWith(personalPrefix) && path.endsWith(`/learningEntries/${example.id}`) && subject) {
+          return { ...example, instrument: subject };
+        }
+        return null;
+      },
+      async classes(studentId) {
+        if (studentId !== pilotStudentId) return [];
+        const clase = await readAsStudent(pilotClassPath);
+        subject = clase?.subject || '';
+        return clase ? [{ ...clase, path: pilotClassPath }] : [];
+      },
+      async list(path, limit, cursor, archived) {
+        return { items: subject && !archived && !cursor ? [{ ...example, instrument: subject }] : [], cursor: '' };
+      },
+      async cancellations() { return []; }
+    };
+    return createLearningHandler({ store: pilotStore, drive, pilotStudentId, pilotReadOnly: true, verifyToken })(request);
+  };
+}

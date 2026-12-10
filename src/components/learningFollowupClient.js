@@ -1,0 +1,43 @@
+export const learningFollowupEnabled = import.meta.env.VITE_LEARNING_FOLLOWUP === 'true';
+const endpoint = '/api/seguimiento';
+
+export function closeFollowupFileSession() {
+  return fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'closeSession' }), keepalive: true
+  });
+}
+
+export async function requestFollowup(user, params, signal) {
+  const token = await user.getIdToken();
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(params), signal
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw new Error(data?.error || 'No se ha podido cargar el seguimiento.');
+  return data;
+}
+
+export async function openFollowupFile(user, params) {
+  const preview = window.open('about:blank', '_blank');
+  if (!preview) throw new Error('Permite que el navegador abra la ventana del recurso.');
+  preview.opener = null;
+  try {
+    await requestFollowup(user, { action: 'session' });
+    const url = new URL(endpoint, window.location.origin);
+    for (const [key, value] of Object.entries(params)) if (value) url.searchParams.set(key, value);
+    preview.location.replace(url.href);
+  } catch (error) {
+    preview.close();
+    throw error;
+  }
+}
+
+export function isGoogleDriveLink(value) {
+  try {
+    return ['drive.google.com', 'docs.google.com'].includes(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}

@@ -1,7 +1,5 @@
-import { getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import { getVercelOidcToken } from '@vercel/oidc';
-import { ExternalAccountClient } from 'google-auth-library';
+import { ExternalAccountClient, OAuth2Client } from 'google-auth-library';
 import { createLearningHandler, LearningError } from './learningFollowup.mjs';
 
 const appPath = 'artifacts/default-app-id';
@@ -28,6 +26,37 @@ const inflate = document => Object.fromEntries(Object.entries(document.fields ||
 const serialize = data => ({ fields: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, { stringValue: value }])) });
 const eq = (fieldPath, value, op = 'EQUAL') => ({ fieldFilter: { field: { fieldPath }, op, value: { stringValue: value } } });
 
+export function firebaseTokenVerifier(project, fetchCertificates = fetch) {
+  const client = new OAuth2Client();
+  const issuer = `https://securetoken.google.com/${project}`;
+  let certs;
+  let certsExpireAt = 0;
+  return async token => {
+    const header = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8'));
+    if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) throw new Error('Invalid Firebase token header');
+    if (Date.now() >= certsExpireAt) {
+      const response = await fetchCertificates(
+        'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+        { signal: AbortSignal.timeout(10000) }
+      );
+      if (!response.ok) throw new Error('Could not load Firebase public keys');
+      certs = await response.json();
+      const maxAge = Number(response.headers.get('cache-control')?.match(/\bmax-age=(\d+)/i)?.[1] || 0);
+      certsExpireAt = Date.now() + maxAge * 1000;
+    }
+    if (!Object.hasOwn(certs, header.kid)) throw new Error('Unrecognized Firebase key');
+    const ticket = await client.verifySignedJwtWithCertsAsync(token, certs, project, [issuer]);
+    const claims = ticket.getPayload();
+    const now = Math.floor(Date.now() / 1000);
+    if (!claims || typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > 128
+      || !Number.isInteger(claims.exp) || claims.exp <= now
+      || !Number.isInteger(claims.iat) || claims.iat > now
+      || !Number.isInteger(claims.auth_time) || claims.auth_time > now || claims.auth_time < 0
+      || claims.aud !== project || claims.iss !== issuer) throw new Error('Invalid Firebase token claims');
+    return { ...claims, uid: claims.sub };
+  };
+}
+
 export function googleLearningHandler(env) {
   const project = env.LEARNING_GCP_PROJECT_ID;
   const projectNumber = env.LEARNING_GCP_PROJECT_NUMBER;
@@ -53,8 +82,6 @@ export function googleLearningHandler(env) {
     subject_token_supplier: { getSubjectToken: () => getVercelOidcToken() },
     scopes: previewOnly ? ['https://www.googleapis.com/auth/drive.readonly'] : scopes
   });
-  const authApp = getApps().find(app => app.name === 'learning-followup')
-    || initializeApp({ projectId: project }, 'learning-followup');
 
   async function google(url, { method = 'GET', body, range, signal, ...options } = {}) {
     const { token } = await authClient.getAccessToken();
@@ -203,7 +230,7 @@ export function googleLearningHandler(env) {
     }
   };
 
-  const verifyToken = token => getAuth(authApp).verifyIdToken(token);
+  const verifyToken = firebaseTokenVerifier(project);
   if (!previewOnly) return createLearningHandler({ store, drive, pilotStudentId, verifyToken });
 
   const example = {

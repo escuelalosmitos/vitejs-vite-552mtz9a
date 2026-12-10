@@ -246,7 +246,27 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   if (checkCopies) {
     if (!migration) return null;
     return async () => Promise.allSettled([...migration.files.values()].map(async ({ fileId, resourceType }) => {
-      const file = await drive.check(fileId);
+      let file;
+      try {
+        file = await drive.check(fileId);
+      } catch (error) {
+        const probe = async (id, label) => {
+          const base = `${driveBase}/${encodeURIComponent(id)}`;
+          const [metadata, ordinaryList, publishedList] = await Promise.all([
+            google(`${base}?${new URLSearchParams({ fields: 'permissionIds,owners(permissionId),version,capabilities(canShare)', includePermissionsForView: 'published', supportsAllDrives: 'true' })}`),
+            google(`${base}/permissions?fields=permissions(id,type),nextPageToken&supportsAllDrives=true`),
+            google(`${base}/permissions?fields=permissions(id,type),nextPageToken&supportsAllDrives=true&includePermissionsForView=published`)
+          ]);
+          const [item, ordinary, published] = await Promise.all([metadata, ordinaryList, publishedList].map(response => response.json()));
+          console.info('Diagnóstico de solo lectura', label, JSON.stringify({
+            metadata: metadata.status, ids: item.permissionIds?.length, owners: item.owners?.length, version: Boolean(item.version),
+            ordinary: ordinaryList.status, ordinaryReason: ordinary.error?.errors?.[0]?.reason, ordinaryCount: ordinary.permissions?.length,
+            published: publishedList.status, publishedReason: published.error?.errors?.[0]?.reason, publishedCount: published.permissions?.length
+          }));
+        };
+        await Promise.all([probe(fileId, 'archivo'), probe(folder, 'carpeta')]);
+        throw error;
+      }
       const response = await drive.open(fileId, null, null, file);
       const reader = response.body?.getReader();
       try {

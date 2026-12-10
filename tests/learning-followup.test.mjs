@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { createLearningHandler, LearningError } from '../server/learningFollowup.mjs';
 import { firebaseTokenVerifier } from '../server/learningFollowupGoogle.mjs';
-import { migrationStore, readClassMigration } from '../server/learningProductionMigration.mjs';
+import { migrationStore, readClassMigration, readVerifiedDriveVersions } from '../server/learningProductionMigration.mjs';
 
 test('el piloto verifica firma, proyecto, emisor y vigencia de los tokens de Firebase', async () => {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -266,6 +266,19 @@ test('el Preview de solo lectura rechaza las escrituras aunque el alumno sea el 
   assert.equal((await post('ana', 'archive', { classPath: before, entryId: 'prueba-previa', archived: true })).status, 403);
   assert.equal(rows.has(`${entries}/prueba-previa`), false);
   assert.equal((await post('school-pupil', 'list')).status, 200);
+});
+
+test('la verificación de Drive queda vinculada a la carpeta y a todas las copias aprobadas', () => {
+  const config = { folderId: 'private-folder', folderVersion: '8', files: { 'private-png': '1', 'private-pdf': '13' } };
+  const approvedFiles = Object.keys(config.files);
+  const parse = (data, folder = config.folderId) => readVerifiedDriveVersions(JSON.stringify(data), folder, approvedFiles);
+  const verified = parse(config);
+  assert.equal(verified.folderVersion, '8');
+  assert.equal(verified.files.get('private-pdf'), '13');
+  assert.equal(parse(config, 'different-folder'), null);
+  assert.equal(parse({ ...config, files: { 'private-png': '1' } }), null);
+  assert.equal(parse({ ...config, files: { ...config.files, 'unknown-file': '1' } }), null);
+  assert.equal(parse({ ...config, files: { ...config.files, 'private-pdf': 13 } }), null);
 });
 
 test('la primera clase de producción entrega solo las copias asignadas y conserva el historial al cambiar de grupo', async () => {

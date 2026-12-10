@@ -22,6 +22,20 @@ export function readClassMigration(value) {
   }
 }
 
+export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
+  try {
+    const config = JSON.parse(value);
+    const validVersion = version => typeof version === 'string' && /^[1-9]\d{0,29}$/.test(version);
+    if (!idPattern.test(folderId || '') || config?.folderId !== folderId || !validVersion(config.folderVersion)
+      || !config.files || typeof config.files !== 'object' || Array.isArray(config.files)) return null;
+    const files = new Map(Object.entries(config.files));
+    if (files.size !== approvedFiles.length || approvedFiles.some(id => !validVersion(files.get(id)))) return null;
+    return { folderVersion: config.folderVersion, files };
+  } catch {
+    return null;
+  }
+}
+
 export function migrationStore(config, fetchDocument) {
   const cache = new Map();
   function read(path) {

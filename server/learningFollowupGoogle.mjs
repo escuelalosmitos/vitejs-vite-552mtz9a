@@ -1,7 +1,7 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 import { ExternalAccountClient, OAuth2Client } from 'google-auth-library';
 import { createLearningHandler, LearningError } from './learningFollowup.mjs';
-import { migrationStore, readClassMigration } from './learningProductionMigration.mjs';
+import { migrationStore, readClassMigration, readVerifiedDriveVersions } from './learningProductionMigration.mjs';
 
 const appPath = 'artifacts/default-app-id';
 const scopes = ['https://www.googleapis.com/auth/datastore', 'https://www.googleapis.com/auth/drive.readonly'];
@@ -194,22 +194,39 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   };
 
   const folder = env.LEARNING_DRIVE_FOLDER;
+  const configuredVersions = env.LEARNING_DRIVE_VERIFIED_VERSIONS;
+  const verifiedVersions = migration && configuredVersions !== undefined
+    ? readVerifiedDriveVersions(configuredVersions, folder, [...migration.files.values()].map(item => item.fileId)) : null;
+  if (migration && configuredVersions !== undefined && !verifiedVersions) return null;
   const driveReaders = new Set([identity, ...(env.LEARNING_DRIVE_ALLOWED_READERS || '').split(',')]
     .map(email => email.trim().toLowerCase()).filter(Boolean));
   const driveBase = 'https://www.googleapis.com/drive/v3/files';
+  async function driveMetadata(id, fields) {
+    const params = new URLSearchParams({ fields, supportsAllDrives: 'true' });
+    const response = await google(`${driveBase}/${encodeURIComponent(id)}?${params}`);
+    if (!response.ok) throw driveError('metadata', response.status);
+    return response.json();
+  }
   const drive = {
     async check(fileId) {
       if (!folder || !identifier.test(folder)) throw new LearningError(503, 'El acceso a Drive todavía no está activado.');
-      const file = `${driveBase}/${encodeURIComponent(fileId)}`;
-      const meta = new URLSearchParams({ fields: 'parents,trashed,mimeType,capabilities(canDownload)', supportsAllDrives: 'true' });
-      const response = await google(`${file}?${meta}`);
-      if (!response.ok) throw driveError('metadata', response.status);
-      const data = await response.json();
+      const data = await driveMetadata(fileId, 'parents,trashed,mimeType,version,capabilities(canDownload)');
       const needsExport = exportAsPdf.has(data.mimeType);
       if (data.trashed) throw driveError('trashed');
       if (!data.parents?.includes(folder)) throw driveError('parent');
       if (!data.capabilities?.canDownload) throw driveError('download-disabled');
       if (!needsExport && !allowedTypes.has(data.mimeType)) throw driveError('mime-type');
+      const file = { mimeType: needsExport ? 'application/pdf' : data.mimeType, needsExport };
+
+      if (verifiedVersions) {
+        // The owner verifies the restricted sharing of these exact copies and their folder.
+        // Drive advances each item's version for changes even when this reader cannot see them.
+        if (!data.version || data.version !== verifiedVersions.files.get(fileId)) throw driveError('verified-file-changed');
+        const parent = await driveMetadata(folder, 'mimeType,trashed,version');
+        if (parent.trashed || parent.mimeType !== 'application/vnd.google-apps.folder'
+          || parent.version !== verifiedVersions.folderVersion) throw driveError('verified-folder-changed');
+        return file;
+      }
 
       // Check both the assigned file and its configured parent, including inherited sharing reported by Drive.
       for (const id of [fileId, folder]) {
@@ -234,7 +251,7 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
           params.set('pageToken', result.nextPageToken);
         } while (true);
       }
-      return { mimeType: needsExport ? 'application/pdf' : data.mimeType, needsExport };
+      return file;
     },
     open(id, range, signal, file) {
       const path = `${driveBase}/${encodeURIComponent(id)}`;
@@ -246,35 +263,21 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   if (checkCopies) {
     if (!migration) return null;
     return async () => Promise.allSettled([...migration.files.values()].map(async ({ fileId, resourceType }) => {
-      let file;
-      try {
-        file = await drive.check(fileId);
-      } catch (error) {
-        const probe = async (id, label) => {
-          const base = `${driveBase}/${encodeURIComponent(id)}`;
-          const [metadata, ordinaryList, publishedList] = await Promise.all([
-            google(`${base}?${new URLSearchParams({ fields: 'permissionIds,owners(permissionId),version,capabilities(canShare)', includePermissionsForView: 'published', supportsAllDrives: 'true' })}`),
-            google(`${base}/permissions?fields=permissions(id,type),nextPageToken&supportsAllDrives=true`),
-            google(`${base}/permissions?fields=permissions(id,type),nextPageToken&supportsAllDrives=true&includePermissionsForView=published`)
-          ]);
-          const [item, ordinary, published] = await Promise.all([metadata, ordinaryList, publishedList].map(response => response.json()));
-          console.info('Diagnóstico de solo lectura', label, JSON.stringify({
-            metadata: metadata.status, ids: item.permissionIds?.length, owners: item.owners?.length, version: Boolean(item.version),
-            ordinary: ordinaryList.status, ordinaryReason: ordinary.error?.errors?.[0]?.reason, ordinaryCount: ordinary.permissions?.length,
-            published: publishedList.status, publishedReason: published.error?.errors?.[0]?.reason, publishedCount: published.permissions?.length
-          }));
-        };
-        await Promise.all([probe(fileId, 'archivo'), probe(folder, 'carpeta')]);
-        throw error;
+      if (!verifiedVersions) {
+        const [file, parent] = await Promise.all([fileId, folder].map(id => driveMetadata(id, 'version')));
+        if (!file.version || !parent.version) throw driveError('versions-missing');
+        return { version: file.version, folderVersion: parent.version };
       }
+      const file = await drive.check(fileId);
       const response = await drive.open(fileId, null, null, file);
       const reader = response.body?.getReader();
       try {
         const { value = [] } = await reader?.read() || {};
-        if (!response.ok || file.mimeType !== resourceType || value.length === 0) {
+        const signature = file.mimeType === 'application/pdf' ? [37, 80, 68, 70, 45] : [137, 80, 78, 71, 13, 10, 26, 10];
+        if (!response.ok || file.mimeType !== resourceType || !signature.every((byte, position) => byte === value[position])) {
           throw driveError('read-copy', response.status);
         }
-        return file.mimeType;
+        return { verified: file.mimeType };
       } finally {
         await reader?.cancel();
       }

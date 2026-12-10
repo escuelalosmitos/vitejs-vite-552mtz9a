@@ -8,7 +8,10 @@ if (process.env.VERCEL_ENV === 'production' && process.env.LEARNING_CLASS_MIGRAT
     const results = await checkCopies();
     results.forEach((result, index) => {
       const label = `Copia ${index + 1} de Mi seguimiento`;
-      if (result.status === 'fulfilled') console.log(label, 'verificada', result.value);
+      if (result.status === 'fulfilled') {
+        if (result.value.verified) console.log(label, 'verificada', result.value.verified);
+        else console.log(label, 'versión', result.value.version, 'carpeta', result.value.folderVersion);
+      }
       else console.warn(label, 'rechazada', result.reason?.status || result.reason?.code || result.reason?.name || 'error');
     });
   }

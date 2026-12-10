@@ -1,4 +1,6 @@
 export const learningFollowupEnabled = import.meta.env.VITE_LEARNING_FOLLOWUP === 'true';
+export const learningMigrationClassPath = import.meta.env.VITE_LEARNING_MIGRATION_CLASS_PATH || '';
+export const learningPilotAssignmentsEnabled = import.meta.env.VITE_LEARNING_PILOT_ASSIGNMENTS === 'true';
 const endpoint = '/api/seguimiento';
 
 export function closeFollowupFileSession() {

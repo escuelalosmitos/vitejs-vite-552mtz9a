@@ -1,0 +1,9 @@
+{
+  "timeZone": "Europe/Madrid",
+  "runtimeVersion": "V8",
+  "oauthScopes": ["https://www.googleapis.com/auth/drive.metadata.readonly"],
+  "dependencies": {
+    "enabledAdvancedServices": [{ "userSymbol": "Drive", "version": "v3", "serviceId": "drive" }]
+  },
+  "webapp": { "access": "ANYONE_ANONYMOUS", "executeAs": "USER_DEPLOYING" }
+}

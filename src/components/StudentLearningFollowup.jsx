@@ -5,7 +5,7 @@ const button = 'rounded-xl border border-zinc-200 px-3 py-2 text-sm font-bold te
 const field = 'w-full rounded-xl border border-zinc-200 bg-white p-3 text-sm text-slate-800';
 const formatDate = value => new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value));
 
-export default function StudentLearningFollowup({ user, studentId, classPath, subject, resources = [] }) {
+export default function StudentLearningFollowup({ user, studentId, classPath, subject, resources = [], readOnly = false }) {
   const [params, setParams] = useState(null);
   const [entries, setEntries] = useState([]);
   const [cursor, setCursor] = useState('');
@@ -71,7 +71,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, su
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} disabled={busy} aria-pressed={params?.archived === false} onClick={() => load(false)}>Pendientes</button>
         <button type="button" className={button} disabled={busy} aria-pressed={params?.archived === true} onClick={() => load(true)}>Archivados</button>
-        {classPath && params && !writing && <button type="button" className={button} disabled={busy} onClick={() => {
+        {classPath && !readOnly && params && !writing && <button type="button" className={button} disabled={busy} onClick={() => {
           setRequestId(crypto.randomUUID());
           setWriting(true);
         }}>Añadir anotación</button>}
@@ -107,7 +107,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, su
               openFollowupFile(user, { studentId, classPath, subject, entryId: entry.id }).catch(err => setError(err.message));
             }}>Abrir recurso</button>}
             {entry.externalUrl && <a className={button} href={entry.externalUrl} target="_blank" rel="noopener noreferrer">Abrir enlace externo</a>}
-            {classPath && <button type="button" className={button} disabled={busy} onClick={() => archive(entry)}>
+            {classPath && !readOnly && <button type="button" className={button} disabled={busy} onClick={() => archive(entry)}>
               {entry.archivedAt ? 'Volver a pendientes' : 'Archivar'}
             </button>}
           </div>

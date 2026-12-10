@@ -1,6 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { createLearningHandler, LearningError } from '../server/learningFollowup.mjs';
+import { firebaseTokenVerifier } from '../server/learningFollowupGoogle.mjs';
+import { migrationStore, readClassMigration, readVerifiedDriveVersions } from '../server/learningProductionMigration.mjs';
+import { verifyDriveSharing } from '../server/learningDriveVerification.mjs';
+
+test('el piloto verifica firma, proyecto, emisor y vigencia de los tokens de Firebase', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const project = 'demo-escuela';
+  const now = Math.floor(Date.now() / 1000);
+  let certRequests = 0;
+  const verify = firebaseTokenVerifier(project, async () => {
+    certRequests++;
+    return Response.json({ 'test-key': publicKey.export({ type: 'spki', format: 'pem' }) }, {
+      headers: { 'cache-control': 'public, max-age=600' }
+    });
+  });
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const token = (overrides = {}, header = {}) => {
+    const data = `${encode({ alg: 'RS256', kid: 'test-key', ...header })}.${encode({
+      iss: `https://securetoken.google.com/${project}`, aud: project, sub: 'demo-uid', email: 'demo@example.com',
+      iat: now - 60, auth_time: now - 60, exp: now + 60, ...overrides
+    })}`;
+    return `${data}.${sign('sha256', Buffer.from(data), privateKey).toString('base64url')}`;
+  };
+  assert.equal((await verify(token())).uid, 'demo-uid');
+  await assert.rejects(verify(token({ aud: 'otro-proyecto' })));
+  await assert.rejects(verify(token({ iss: 'https://otro.emisor.test' })));
+  await assert.rejects(verify(token({ exp: now - 1 })));
+  await assert.rejects(verify(token({}, { alg: 'none' })));
+  const original = token().split('.');
+  original[1] = encode({ sub: 'identidad-alterada' });
+  await assert.rejects(verify(original.join('.')));
+  assert.equal(certRequests, 1);
+});
 
 const root = 'artifacts/default-app-id';
 const before = `${root}/users/ana/recurringClasses/reus`;
@@ -74,9 +110,9 @@ function fixture(pilotStudentId, pilotReadOnly = false) {
     method: 'POST', headers: { Authorization: `Bearer ${who}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, studentId: 'alumno', subject: 'Guitarra', ...params })
   }));
-  const view = (who, entryId, params = {}) => handler(new Request(`${base}?${new URLSearchParams({
+  const view = (who, entryId, params = {}, headers = {}) => handler(new Request(`${base}?${new URLSearchParams({
     studentId: 'alumno', subject: 'Guitarra', entryId, ...params
-  })}`, { headers: who ? { Cookie: `los_mitos_recursos=${who}`, Range: 'bytes=0-2' } : {} }));
+  })}`, { headers: who ? { ...headers, Cookie: `los_mitos_recursos=${who}`, Range: 'bytes=0-2' } : headers }));
   return { post, view, rows, cancellations, driveRequests, viewerRequests };
 }
 
@@ -117,7 +153,13 @@ test('el archivo protegido exige sesión y derecho vigente con una baja programa
   const add = await post('ana', 'add', { classPath: before, title: 'Hoja', requestId: 'una-hoja',
     driveUrl: 'https://drive.google.com/file/d/privado/view' });
   const { entry } = await add.json();
-  assert.equal((await view(null, entry.id)).status, 401);
+  const missingSession = await view(null, entry.id);
+  assert.equal(missingSession.status, 401);
+  assert.deepEqual(await missingSession.json(), { error: 'Vuelve a iniciar sesión.' });
+  const browserMessage = await view(null, entry.id, {}, { Accept: 'text/html' });
+  assert.equal(browserMessage.status, 401);
+  assert.match(browserMessage.headers.get('Content-Type'), /^text\/plain/);
+  assert.equal(await browserMessage.text(), 'Vuelve a iniciar sesión.');
   assert.equal((await view('school-sister', entry.id)).status, 403);
   const response = await view('school-pupil', entry.id);
   assert.equal(response.status, 206);
@@ -233,4 +275,191 @@ test('el Preview de solo lectura rechaza las escrituras aunque el alumno sea el 
   assert.equal((await post('ana', 'archive', { classPath: before, entryId: 'prueba-previa', archived: true })).status, 403);
   assert.equal(rows.has(`${entries}/prueba-previa`), false);
   assert.equal((await post('school-pupil', 'list')).status, 200);
+});
+
+test('la verificación de Drive queda vinculada a la carpeta y a todas las copias aprobadas', () => {
+  const config = { folderId: 'private-folder', folderVersion: '8', files: { 'private-png': '1', 'private-pdf': '13' } };
+  const approvedFiles = Object.keys(config.files);
+  const parse = (data, folder = config.folderId) => readVerifiedDriveVersions(JSON.stringify(data), folder, approvedFiles);
+  const verified = parse(config);
+  assert.equal(verified.folderVersion, '8');
+  assert.equal(verified.files.get('private-pdf'), '13');
+  assert.equal(parse(config, 'different-folder'), null);
+  assert.equal(parse({ ...config, files: { 'private-png': '1' } }), null);
+  assert.equal(parse({ ...config, files: { ...config.files, 'unknown-file': '1' } }), null);
+  assert.equal(parse({ ...config, files: { ...config.files, 'private-pdf': 13 } }), null);
+});
+
+test('la primera clase de producción entrega solo las copias asignadas y conserva el historial al cambiar de grupo', async () => {
+  const config = readClassMigration(JSON.stringify({
+    classPath: before, files: [{ id: 'migrado', fileId: 'copia-privada', mimeType: 'application/pdf' }]
+  }));
+  assert.ok(config);
+  const rows = new Map([
+    [`${root}/roleData/studentClassCatalog`, { classes: [{ id: 'tarragona', refPath: after }] }],
+    [before, null],
+    [after, { subject: 'Guitarra', studentIds: ['alumno'], students: [{ id: 'alumno' }] }],
+    [personPath, { classes: ['tarragona'], learningClassMigration: [
+      { id: 'migrado', classPath: before, instrument: 'Guitarra', title: 'Recurso asignado', createdAt: '2026-12-09T12:00:00.000Z' },
+      { id: 'sin-copia', classPath: before, instrument: 'Guitarra', title: 'Recurso que sigue en clase' }
+    ] }]
+  ]);
+  const store = migrationStore(config, async path => rows.get(path) || null);
+  const page = await store.list(entries, 12, '', false);
+  assert.deepEqual(page.items.map(row => row.id), ['migrado']);
+  assert.equal((await store.get(`${entries}/migrado`)).fileId, 'copia-privada');
+  assert.equal(await store.get(`${entries}/sin-copia`), null);
+  assert.equal((await store.classes('alumno'))[0].path, after);
+  assert.deepEqual((await store.list(`${root}/students/hermana/learningProfiles/Z3VpdGFycmE/learningEntries`, 12, '', false)).items, []);
+});
+
+test('el propietario confirma carpeta y permisos sin modificar los archivos', async () => {
+  const owner = 'owner@example.test';
+  const reader = 'technical@example.test';
+  const secret = 'a'.repeat(64);
+  const properties = { DRIVE_OWNER: owner, DRIVE_READER: reader, RESOURCES_FOLDER: 'recursos', VERIFIER_SECRET: secret };
+  const file = { parents: ['recursos'], version: '2', mimeType: 'image/png', owners: [{ emailAddress: owner }] };
+  const folder = { version: '4', mimeType: 'application/vnd.google-apps.folder', owners: file.owners };
+  const privateAcl = [{ type: 'user', role: 'owner', emailAddress: owner }, { type: 'user', role: 'reader', emailAddress: reader }];
+  let sharing = privateAcl;
+  const script = readFileSync(new URL('../instalacion-seguimiento-drive/Code.gs', import.meta.url), 'utf8');
+  const handler = runInNewContext(`${script}\ndoPost`, {
+    PropertiesService: { getScriptProperties: () => ({ getProperty: key => properties[key] }) },
+    ContentService: { MimeType: { JSON: 'json' }, createTextOutput: text => ({ setMimeType: () => text }) },
+    Utilities: { computeHmacSha256Signature: (value, key) => [...createHmac('sha256', key).update(value).digest()] },
+    Drive: { Files: { get: id => id === 'recursos' ? folder : file },
+      Permissions: { list: id => ({ permissions: id === 'recursos' ? privateAcl : sharing }) } }
+  });
+  const verifier = async (_url, request) => new Response(handler({ postData: { contents: request.body } }));
+  const settings = { secret, url: 'https://script.google.com/macros/s/example/exec' };
+  assert.deepEqual(await verifyDriveSharing(settings, 'privado', verifier), {
+    fileId: 'privado', fileVersion: '2', folderVersion: '4', mimeType: 'image/png'
+  });
+  sharing = [...privateAcl, { type: 'anyone', role: 'reader', view: 'published' }];
+  await assert.rejects(verifyDriveSharing(settings, 'privado', verifier), error => error.status === 422);
+  file.parents = ['otra-carpeta'];
+  await assert.rejects(verifyDriveSharing(settings, 'privado', verifier), /carpeta privada/);
+  assert.equal(JSON.parse(handler({ postData: { contents: '{}' } })).status, 'denied');
+});
+
+test('Añadir recurso guarda de forma atómica solo para los destinatarios vigentes de la clase piloto', async () => {
+  const pilotPath = process.env.TEST_CLASS_CANONICAL || before;
+  const rows = new Map([
+    [pilotPath, { subject: 'Guitarra', studentIds: ['alumno', 'otro', 'futuro', 'recupera'], students: [
+      { id: 'alumno' }, { id: 'otro' }, { id: 'futuro', startDate: '2026-12-11' }, { id: 'recupera', isRecovery: true }
+    ] }],
+    [personPath, { learningClassMigration: [{ id: 'anterior', classPath: pilotPath, instrument: 'Guitarra', hideLegacy: false }] }],
+    ...['otro', 'futuro', 'recupera'].map(id => [`${root}/students/${id}`, {}]),
+    [`${root}/access/school-pupil`, { role: 'student', studentId: 'alumno', email: 'alumno@example.test' }]
+  ]);
+  const read = async path => rows.get(path) || null;
+  const configuration = readClassMigration(JSON.stringify({ classPath: pilotPath,
+    files: [{ id: 'anterior', fileId: 'copia-anterior', mimeType: 'image/png' }] }));
+  const store = migrationStore(configuration, read, { sealKey: 'b'.repeat(64),
+    inTransaction: async operation => {
+      const actions = [];
+      const result = await operation(read, (path, entry) => actions.push(() => {
+        const student = rows.get(path);
+        student.learningClassMigration = [...(student.learningClassMigration || []), entry];
+      }), (path, entry) => actions.push(() => rows.set(path, entry)));
+      actions.forEach(action => action());
+      return result;
+    }
+  });
+  const proof = { fileId: 'archivo-nuevo', mimeType: 'image/png', fileVersion: '1', folderVersion: '3' };
+  const drive = {
+    async verifyNew(id) {
+      if (id !== proof.fileId) throw new LearningError(422, 'El archivo no está en la carpeta privada.');
+      return { mimeType: 'image/png', proof };
+    },
+    async check(id, verified) {
+      assert.equal(id, proof.fileId);
+      assert.deepEqual(verified, proof);
+      return { mimeType: 'image/png' };
+    },
+    async open() { return new Response('fichero de prueba'); }
+  };
+  const handler = createLearningHandler({ store, drive, migrationClassPath: pilotPath, migrationAssignments: true,
+    date: () => '2026-12-10', verifyToken: async uid => ({ uid, email: {
+      admin: 'paco@escuelalosmitos.com', teacher: 'teacher@example.test', 'school-pupil': 'alumno@example.test'
+    }[uid] }) });
+  const post = (who, body) => handler(new Request('https://example.test/api/seguimiento', {
+    method: 'POST', headers: { Authorization: `Bearer ${who}` }, body: JSON.stringify(body)
+  }));
+  const assignment = { action: 'assignResource', classPath: pilotPath, requestId: 'nuevo', title: 'Recurso nuevo',
+    url: 'https://drive.google.com/file/d/archivo-nuevo/view', targetScope: 'students', targetStudentIds: ['alumno'] };
+  assert.equal((await post('teacher', assignment)).status, 403);
+  assert.equal((await post('admin', { ...assignment, classPath: after })).status, 403);
+  assert.equal((await post('admin', { ...assignment, url: 'https://drive.google.com/file/d/ajeno/view' })).status, 422);
+  assert.equal((await post('admin', { ...assignment, targetStudentIds: ['alumno', 'futuro'] })).status, 409);
+  assert.equal(rows.size, 6);
+  assert.equal((await post('admin', assignment)).status, 201);
+  assert.equal((await post('admin', assignment)).status, 200);
+  assert.equal((await post('admin', { ...assignment, title: 'Cambiado en un reintento' })).status, 409);
+  const student = rows.get(personPath);
+  assert.deepEqual(student.learningClassMigration.map(entry => entry.id), ['anterior', 'nuevo']);
+  assert.equal(student.learningClassMigration[0].hideLegacy, false);
+  assert.equal(student.learningClassMigration[1].fileId, undefined);
+  assert.notEqual(student.learningClassMigration[1].sealedFile, 'archivo-nuevo');
+  assert.equal(rows.get(`${root}/students/otro`).learningClassMigration, undefined);
+  const visible = await (await post('school-pupil', { action: 'list', studentId: 'alumno', subject: 'Guitarra' })).json();
+  assert.equal(visible.entries.find(entry => entry.id === 'nuevo').sealedFile, undefined);
+  const file = await handler(new Request('https://example.test/api/seguimiento?studentId=alumno&subject=Guitarra&entryId=nuevo', {
+    headers: { Authorization: 'Bearer school-pupil' }
+  }));
+  assert.equal(file.status, 200);
+  assert.equal(await file.text(), 'fichero de prueba');
+  assert.deepEqual(await (await post('admin', { ...assignment, requestId: 'grupo', targetScope: 'class', targetStudentIds: [] })).json(), { count: 2 });
+  assert.deepEqual(rows.get(`${root}/students/otro`).learningClassMigration.map(entry => entry.id), ['grupo']);
+  assert.equal(rows.get(`${root}/students/futuro`).learningClassMigration, undefined);
+  assert.equal(rows.get(`${root}/students/recupera`).learningClassMigration, undefined);
+});
+
+test('el Preview guarda y entrega un documento solo a la ficha ficticia', async () => {
+  const rows = new Map([
+    [before, { subject: 'Guitarra', studentIds: ['alumno', 'otro'], students: [{ id: 'alumno' }, { id: 'otro' }] }],
+    [personPath, { classes: ['reus'] }],
+    [`${root}/access/school-pupil`, { role: 'student', studentId: 'alumno', email: 'alumno@example.test' }]
+  ]);
+  const read = async path => rows.get(path) || null;
+  const config = { classPath: before, files: new Map() };
+  const store = migrationStore(config, read, {
+    previewFile: 'archivo-prueba',
+    inTransaction: operation => operation(read, (path, entry) => {
+      assert.equal(path, personPath);
+      rows.get(path).learningClassMigration = [entry];
+    }, (path, marker) => rows.set(path, marker))
+  });
+  const drive = {
+    async verifyNew() { return { mimeType: 'application/pdf' }; },
+    async check(id) {
+      assert.equal(id, 'archivo-prueba');
+      return { mimeType: 'application/pdf' };
+    },
+    async open() { return new Response('PDF de prueba'); }
+  };
+  const handler = createLearningHandler({ store, drive, migrationClassPath: before, migrationAssignments: true,
+    pilotStudentId: 'alumno', verifyToken: async uid => ({ uid, email: uid === 'admin'
+      ? 'paco@escuelalosmitos.com' : 'alumno@example.test' }) });
+  const base = 'https://example.test/api/seguimiento';
+  const post = (who, body) => handler(new Request(base, {
+    method: 'POST', headers: { Authorization: `Bearer ${who}` }, body: JSON.stringify(body)
+  }));
+  const assignment = { action: 'assignResource', classPath: before, requestId: 'prueba', title: 'Recurso para Edea',
+    url: 'https://drive.google.com/file/d/archivo-prueba/view', targetScope: 'students', targetStudentIds: ['alumno'] };
+  assert.equal((await post('admin', { ...assignment, targetStudentIds: ['otro'] })).status, 403);
+  assert.equal((await post('school-pupil', assignment)).status, 403);
+  assert.equal((await post('admin', assignment)).status, 201);
+  assert.equal(rows.get(personPath).learningClassMigration[0].fileId, undefined);
+  const params = { action: 'list', studentId: 'alumno', subject: 'Guitarra' };
+  const list = await (await post('school-pupil', params)).json();
+  assert.equal(list.entries[0].title, assignment.title);
+  assert.equal(list.entries[0].fileId, undefined);
+  const file = await handler(new Request(`${base}?studentId=alumno&subject=Guitarra&entryId=prueba`, {
+    headers: { Authorization: 'Bearer school-pupil' }
+  }));
+  assert.equal(file.status, 200);
+  assert.equal(await file.text(), 'PDF de prueba');
+  const production = migrationStore(config, read);
+  assert.deepEqual((await production.list(entries, 12, '', false)).items, []);
 });

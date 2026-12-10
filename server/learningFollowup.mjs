@@ -63,7 +63,8 @@ const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options'
 const reply = (data, status = 200, extra = {}) => Response.json(data, { status, headers: { ...headers, ...extra } });
 const sessionCookie = 'los_mitos_recursos';
 
-export function createLearningHandler({ store, drive, verifyToken, pilotStudentId, pilotReadOnly = false, date = dayInSpain, now = () => new Date() }) {
+export function createLearningHandler({ store, drive, verifyToken, pilotStudentId, pilotReadOnly = false, migrationClassPath,
+  migrationAssignments = false, date = dayInSpain, now = () => new Date() }) {
   async function identify(request, media) {
     const header = request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9._-]+)$/)?.[1];
     const cookie = (request.headers.get('cookie') || '').match(/(?:^|;\s*)los_mitos_recursos=([A-Za-z0-9._-]+)(?:;|$)/)?.[1];
@@ -153,7 +154,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
     await classTeacher(user, await store.get(classPath));
     const existing = await store.get(markerPath);
     if (existing) return repeat(existing);
-    const resourceType = fileId ? (await drive.check(fileId)).mimeType : '';
+    const file = fileId ? await (migrationAssignments ? drive.verifyNew(fileId) : drive.check(fileId)) : null;
 
     return store.transaction(async transaction => {
       const clase = await transaction.get(classPath);
@@ -170,7 +171,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       const students = await Promise.all(candidates.map(id => transaction.get(studentPath(id))));
       const recipients = candidates.filter((id, index) => {
         const student = students[index];
-        return student && normalize(student.globalStatus) !== 'baja' && seatIsCurrent(clase, student, id, day);
+        return student && !['baja', 'impago'].includes(normalize(student.globalStatus)) && seatIsCurrent(clase, student, id, day);
       });
       if (!recipients.length || recipients.length > 499 || (targeted && recipients.length !== selected.length)) {
         throw new LearningError(409, 'Revisa la selección. Los destinatarios deben tener una plaza vigente en esta clase.');
@@ -179,7 +180,8 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       const entry = {
         id: requestId, title, notes, type, instrument, author: staff.teacherName || clase.teacher || 'Profesorado',
         authorUid: user.uid, classPath, createdAt: now().toISOString(), archivedAt: '',
-        fileId, resourceType, externalUrl: fileId ? '' : url.href, audience: 'class'
+        fileId, resourceType: file?.mimeType || '', externalUrl: fileId ? '' : url.href, audience: 'class',
+        ...(file?.proof && { driveProof: file.proof })
       };
       transaction.create(markerPath, { fingerprint, count: String(recipients.length) });
       for (const id of recipients) transaction.create(`${entriesPath(id, instrument)}/${requestId}`, entry);
@@ -231,7 +233,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
 
   async function protectedFile(request, entry) {
     if (!entry?.fileId) throw new LearningError(404, 'Este recurso ya no está disponible.');
-    const file = await drive.check(entry.fileId);
+    const file = await drive.check(entry.fileId, entry.driveProof);
     const range = request.headers.get('range');
     if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) {
       throw new LearningError(416, 'Rango de archivo no válido.');
@@ -268,7 +270,10 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
         });
       }
 
-      if (pilotReadOnly && !media && params.action !== 'list') throw denied();
+      const pilotWrite = migrationAssignments && user.email === 'paco@escuelalosmitos.com'
+        && params.action === 'assignResource' && params.classPath === migrationClassPath;
+      if ((pilotReadOnly || migrationClassPath) && !media && params.action !== 'list' && !pilotWrite) throw denied();
+      if (migrationClassPath && (params.source === 'class' || (params.classPath && params.classPath !== migrationClassPath))) throw denied();
       if (pilotStudentId) {
         if (!media && params.action === 'assignResource') {
           if (params.targetScope !== 'students' || !Array.isArray(params.targetStudentIds)
@@ -356,8 +361,14 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       }
       throw invalid();
     } catch (error) {
-      if (error instanceof LearningError) return reply({ error: error.message }, error.status);
-      console.error('Error de seguimiento', error?.code || error?.name);
+      if (error instanceof LearningError) {
+        // A resource opened in a browser tab should display a readable message.
+        if (request.method === 'GET' && request.headers.get('accept')?.includes('text/html')) {
+          return new Response(error.message, { status: error.status, headers: { ...headers, 'Content-Type': 'text/plain; charset=utf-8' } });
+        }
+        return reply({ error: error.message }, error.status);
+      }
+      console.error('Error de seguimiento', error?.phase || '', error?.code || error?.name);
       return reply({ error: 'No se ha podido completar la operación. Inténtalo de nuevo.' }, 503);
     }
   };

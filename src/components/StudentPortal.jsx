@@ -25,7 +25,7 @@ import VacationClassCard from './VacationClassCard.jsx';
 import TeacherContactCard from './TeacherContactCard.jsx';
 import StudentInbox from './StudentInbox.jsx';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
-import { learningFollowupEnabled, openFollowupFile } from './learningFollowupClient.js';
+import { learningFollowupEnabled, learningMigrationClassPath, openFollowupFile } from './learningFollowupClient.js';
 import { getGymusikInstruments } from './gymusikUtils.js';
 import { getExpansionStartDate, getPublicExpansionClasses, compareClassWeekdayAndTime } from './classExpansionUtils.js';
 import { describeCancellation } from './schoolWorkflowUtils.js';
@@ -6695,11 +6695,18 @@ END:VCALENDAR`;
                 const myStudentEntry = getStudentEntryInClass(clase, profile.id);
                 const isRecoveryClassForMe = myStudentEntry?.isRecovery === true;
                 const isTemporaryRelocationClassForMe = myStudentEntry?.isTemporaryRelocation === true || clase.isTemporaryRelocationClass === true;
-                const visibleClassResources = getVisibleClassResourcesForStudent(clase);
+                const migrated = learningMigrationClassPath && Array.isArray(profile.learningClassMigration)
+                  ? profile.learningClassMigration.filter(entry => entry.classPath === learningMigrationClassPath) : [];
+                const hasMigratedInstrument = migrated.some(entry =>
+                  String(entry.instrument || '').trim().toLowerCase() === String(clase.subject || '').trim().toLowerCase());
+                const hiddenLegacyIds = new Set(learningFollowupEnabled && getClassRefPath(assignedClass) === learningMigrationClassPath
+                  ? migrated.filter(entry => entry.hideLegacy === true).map(entry => entry.legacyId) : []);
+                const visibleClassResources = getVisibleClassResourcesForStudent(clase).filter(resource => !hiddenLegacyIds.has(resource.id));
                 const hasVisibleClassNotes = Boolean(String(clase.notes || '').trim()) && !isRecoveryClassForMe;
                 const tasksPanelKey = getClassTasksPanelKey(clase, idx);
                 const isTasksPanelExpanded = expandedClassTasks[tasksPanelKey] === true;
-                const hasPersonalFollowup = learningFollowupEnabled && clase.subject && fixedMyClasses.includes(assignedClass)
+                const hasPersonalFollowup = learningFollowupEnabled && (!learningMigrationClassPath || hasMigratedInstrument)
+                  && clase.subject && fixedMyClasses.includes(assignedClass)
                   && isStudentEntryActiveOnDate(getStudentEntryInClass(assignedClass, profile.id) || {}, profile);
 
                 if (holidayMatch) {

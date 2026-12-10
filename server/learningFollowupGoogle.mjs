@@ -308,12 +308,6 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   if (checkCopies) {
     if (!migration) return null;
     return async () => Promise.allSettled([...migration.files.values()].map(async ({ fileId, resourceType }) => {
-      if (env.LEARNING_VERIFY_PILOT_ON_DEPLOY === 'true') {
-        if (!verification) throw new LearningError(503, 'El verificador de Drive no está configurado.');
-        const checked = await drive.verifyNew(fileId);
-        if (checked.mimeType !== resourceType) throw driveError('read-copy');
-        return { verified: checked.mimeType, checkedSharing: true };
-      }
       if (!verifiedVersions) {
         const [file, parent] = await Promise.all([fileId, folder].map(id => driveMetadata(id, 'version')));
         if (!file.version || !parent.version) throw driveError('versions-missing');

@@ -115,6 +115,8 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   const pilotClassPath = env.LEARNING_PILOT_CLASS_PATH;
   const pilotFileId = env.LEARNING_PILOT_FILE_ID;
   const previewOnly = pilotClassPath !== undefined || pilotFileId !== undefined;
+  const pilotVideoFileId = previewOnly && identifier.test(env.LEARNING_PILOT_VIDEO_FILE_ID || '')
+    ? env.LEARNING_PILOT_VIDEO_FILE_ID : '';
   const migration = env.LEARNING_CLASS_MIGRATION === undefined ? undefined : readClassMigration(env.LEARNING_CLASS_MIGRATION);
   if (![project, projectNumber, pool, provider].every(value => value && identifier.test(value))
     || (pilotStudentId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(pilotStudentId))
@@ -413,6 +415,7 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     return createLearningHandler({
       store: migrationStore(config, readAsStudent, {
         previewFile: previewOnly ? pilotFileId : undefined,
+        previewVideo: pilotVideoFileId ? { studentId: pilotStudentId, fileId: pilotVideoFileId } : undefined,
         sealKey: verification?.sealKey,
         inTransaction: migrationAssignments ? assignmentWriter({ documents, readDocument: readUserDocument, commit }) : undefined
       }), drive, migrationClassPath: config.classPath, migrationAssignments, pilotStudentId, verifyToken

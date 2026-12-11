@@ -37,7 +37,7 @@ export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
   }
 }
 
-export function migrationStore(config, fetchDocument, { sealKey, inTransaction, previewFile } = {}) {
+export function migrationStore(config, fetchDocument, { sealKey, inTransaction, previewFile, previewVideo } = {}) {
   const cache = new Map();
   const markerPrefix = `${config.classPath}/personalResourceAssignments/`;
   const isMarker = path => path.startsWith(markerPrefix) && idPattern.test(path.slice(markerPrefix.length));
@@ -52,7 +52,7 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
     if (!idPattern.test(studentId) || profiles !== 'learningProfiles' || collection !== 'learningEntries') return [];
     const student = await read(`${studentPrefix}${studentId}`);
     const items = Array.isArray(student?.learningClassMigration) ? student.learningClassMigration : [];
-    return items.filter(item => item.classPath === config.classPath && subjectKey(item.instrument) === instrument)
+    const saved = items.filter(item => item.classPath === config.classPath && subjectKey(item.instrument) === instrument)
       .flatMap(item => {
         if (previewFile) return item.source === 'preview' ? [{ ...item, fileId: previewFile, audience: 'class' }] : [];
         const fixed = config.files.get(item.id);
@@ -61,8 +61,16 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
         if (!item.sealedFile) return item.externalUrl ? [{ ...item, audience: 'class' }] : [];
         const proof = unsealDriveFile(sealKey, studentId, item);
         return proof ? [{ ...item, fileId: proof.fileId, driveProof: proof, audience: 'class' }] : [];
-      })
-      .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
+      });
+    if (previewVideo?.studentId === studentId) {
+      const ownerClass = await read(config.classPath);
+      if (ownerClass?.subject && subjectKey(ownerClass.subject) === instrument) {
+        saved.push({ id: 'video-prueba-preview', title: 'Prueba de vídeo de 12 minutos', fileId: previewVideo.fileId,
+          resourceType: 'video/mp4', audience: 'class', instrument: ownerClass.subject, archivedAt: '',
+          createdAt: '2026-12-11T00:00:00.000Z', author: 'Escuela Los Mitos' });
+      }
+    }
+    return saved.sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
   }
 
   return {

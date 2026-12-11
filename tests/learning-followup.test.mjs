@@ -425,6 +425,7 @@ test('el Preview guarda y entrega un documento solo a la ficha ficticia', async 
   const config = { classPath: before, files: new Map() };
   const store = migrationStore(config, read, {
     previewFile: 'archivo-prueba',
+    previewVideo: { studentId: 'alumno', fileId: 'video-privado' },
     inTransaction: operation => operation(read, (path, entry) => {
       assert.equal(path, personPath);
       rows.get(path).learningClassMigration = [entry];
@@ -433,6 +434,7 @@ test('el Preview guarda y entrega un documento solo a la ficha ficticia', async 
   const drive = {
     async verifyNew() { return { mimeType: 'application/pdf' }; },
     async check(id) {
+      if (id === 'video-privado') return { mimeType: 'video/mp4' };
       assert.equal(id, 'archivo-prueba');
       return { mimeType: 'application/pdf' };
     },
@@ -453,13 +455,24 @@ test('el Preview guarda y entrega un documento solo a la ficha ficticia', async 
   assert.equal(rows.get(personPath).learningClassMigration[0].fileId, undefined);
   const params = { action: 'list', studentId: 'alumno', subject: 'Guitarra' };
   const list = await (await post('school-pupil', params)).json();
-  assert.equal(list.entries[0].title, assignment.title);
-  assert.equal(list.entries[0].fileId, undefined);
+  assert.equal(list.entries.find(entry => entry.id === 'prueba')?.title, assignment.title);
+  const video = list.entries.find(entry => entry.id === 'video-prueba-preview');
+  assert.equal(video.resourceType, 'video/mp4');
+  assert.ok(list.entries.every(entry => !entry.fileId));
+  const renewal = { ...params, action: 'session', entryId: video.id };
+  const session = await post('school-pupil', renewal);
+  assert.equal(session.status, 200);
+  assert.match(session.headers.get('set-cookie'), /Max-Age=300/);
+  assert.equal((await post('school-pupil', { ...renewal, studentId: 'otro' })).status, 403);
   const file = await handler(new Request(`${base}?studentId=alumno&subject=Guitarra&entryId=prueba`, {
     headers: { Authorization: 'Bearer school-pupil' }
   }));
   assert.equal(file.status, 200);
   assert.equal(await file.text(), 'PDF de prueba');
+  rows.get(personPath).globalStatus = 'baja';
+  const revoked = await post('school-pupil', renewal);
+  assert.equal(revoked.status, 403);
+  assert.equal(revoked.headers.has('set-cookie'), false);
   const production = migrationStore(config, read);
   assert.deepEqual((await production.list(entries, 12, '', false)).items, []);
 });

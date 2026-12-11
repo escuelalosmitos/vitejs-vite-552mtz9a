@@ -17,8 +17,16 @@ export async function requestFollowup(user, params, signal) {
     body: JSON.stringify(params), signal
   });
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data) throw new Error(data?.error || 'No se ha podido cargar el seguimiento.');
+  if (!response.ok || !data) {
+    throw Object.assign(new Error(data?.error || 'No se ha podido cargar el seguimiento.'), { status: response.status });
+  }
   return data;
+}
+
+export function followupFileUrl(params) {
+  const url = new URL(endpoint, window.location.origin);
+  for (const [key, value] of Object.entries(params)) if (value) url.searchParams.set(key, value);
+  return url.href;
 }
 
 export async function openFollowupFile(user, params) {
@@ -27,9 +35,7 @@ export async function openFollowupFile(user, params) {
   preview.opener = null;
   try {
     await requestFollowup(user, { action: 'session' });
-    const url = new URL(endpoint, window.location.origin);
-    for (const [key, value] of Object.entries(params)) if (value) url.searchParams.set(key, value);
-    preview.location.replace(url.href);
+    preview.location.replace(followupFileUrl(params));
   } catch (error) {
     preview.close();
     throw error;

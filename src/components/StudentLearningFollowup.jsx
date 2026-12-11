@@ -8,7 +8,7 @@ const field = 'w-full rounded-xl border border-zinc-200 bg-white p-3 text-sm tex
 const formatDate = value => new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value));
 const isPilotVideo = entry => Boolean(learningMigrationClassPath && entry.resourceType?.startsWith('video/'));
 
-export default function StudentLearningFollowup({ user, studentId, classPath, subject, resources = [], readOnly = false, allowArchive = false }) {
+export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false }) {
   const [params, setParams] = useState(null);
   const [entries, setEntries] = useState([]);
   const [cursor, setCursor] = useState('');
@@ -23,7 +23,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, su
     setBusy(true);
     setWriting(false);
     setError('');
-    const next = { studentId, classPath, subject, archived };
+    const next = { studentId, classPath, enrollmentPath, subject, archived };
     try {
       const data = await requestFollowup(user, { ...next, action: 'list', cursor: pageCursor }, signal);
       if (signal?.aborted) return;
@@ -35,7 +35,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, su
     } finally {
       if (!signal?.aborted) setBusy(false);
     }
-  }, [user, studentId, classPath, subject]);
+  }, [user, studentId, classPath, enrollmentPath, subject]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -115,7 +115,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, su
                 setVideoId(entry.id);
                 return;
               }
-              openFollowupFile(user, { studentId, classPath, subject, entryId: entry.id }).catch(err => setError(err.message));
+              openFollowupFile(user, { studentId, classPath, enrollmentPath, subject, entryId: entry.id }).catch(err => setError(err.message));
             }}>{isPilotVideo(entry) ? 'Reproducir vídeo' : 'Abrir recurso'}</button>}
             {entry.externalUrl && <a className={button} href={entry.externalUrl} target="_blank" rel="noopener noreferrer">Abrir enlace externo</a>}
             {classPath && (!readOnly || allowArchive) && <button type="button" className={button} disabled={busy} onClick={() => archive(entry)}>
@@ -123,7 +123,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, su
             </button>}
           </div>
           {entry.id === videoId && <FollowupVideo key={entry.id} user={user} studentId={studentId} classPath={classPath}
-            subject={subject} entry={entry} onClose={() => setVideoId('')} />}
+            enrollmentPath={enrollmentPath} subject={subject} entry={entry} onClose={() => setVideoId('')} />}
         </li>)}
       </ul>
       {cursor && <button type="button" className={button} disabled={busy} onClick={() => load(params.archived, cursor)}>Ver más</button>}

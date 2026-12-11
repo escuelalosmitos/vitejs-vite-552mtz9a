@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createLearningHandler, LearningError } from '../server/learningFollowup.mjs';
 import { assignmentWriter, firebaseTokenVerifier } from '../server/learningFollowupGoogle.mjs';
-import { migrationStore, readClassMigration, readVerifiedDriveVersions } from '../server/learningProductionMigration.mjs';
+import { migrationStore, readClassMigration, readSchoolImport, readVerifiedDriveVersions } from '../server/learningProductionMigration.mjs';
 import { verifyDriveSharing } from '../server/learningDriveVerification.mjs';
 
 test('el piloto verifica firma, proyecto, emisor y vigencia de los tokens de Firebase', async () => {
@@ -626,4 +626,54 @@ test('el piloto de otro profesor abre solo las copias importadas y asignadas a s
   assert.equal((await get('teacher', `&classPath=${scope}`)).status, 200);
   assert.equal((await get('visitor')).status, 403);
   assert.equal((await get('teacher', `&classPath=${primary}`)).status, 403);
+});
+
+test('el seguimiento en paralelo verifica la matrícula vigente y sirve la copia compartida solo en fichas con asignación', async () => {
+  const active = `${root}/users/tano/recurringClasses/clase-vigente`;
+  const origin = `${root}/users/elia/recurringClasses/clase-anterior`;
+  const otherStudent = `${root}/students/otro`;
+  const copy = { id: 'hoja-conservada', legacyId: 'original', classPath: origin,
+    source: 'school-import', instrument: 'Guitarra', copyRef: 'copia-comun', hideLegacy: false };
+  const profile = { classes: [], learningClassMigration: [copy] };
+  const rows = new Map([
+    [active, { subject: 'Guitarra', teacher: 'Tano', studentIds: ['alumno', 'otro'], students: [{ id: 'alumno' }, { id: 'otro' }] }],
+    [origin, { subject: 'Guitarra', teacher: 'Elia', studentIds: [], students: [] }],
+    [personPath, profile],
+    [otherStudent, { classes: [] }],
+    [`${root}/access/school-pupil`, { role: 'student', studentId: 'alumno', email: 'alumno@example.test' }],
+    [`${root}/access/another-pupil`, { role: 'student', studentId: 'otro', email: 'otro@example.test' }],
+    [`${root}/staffAccess/elia@example.test`, { role: 'teacher', email: 'elia@example.test', teacherNameLower: 'elia' }]
+  ]);
+  const schoolImport = readSchoolImport(JSON.stringify([{ id: 'copia-comun', fileId: 'protegida', mimeType: 'application/pdf' }]));
+  const config = readClassMigration(JSON.stringify({ classPath: before,
+    files: [{ id: 'primera', fileId: 'original-privado', mimeType: 'application/pdf' }] }));
+  const drive = {
+    async check(fileId) { assert.equal(fileId, 'protegida'); return { mimeType: 'application/pdf' }; },
+    async open() { return new Response('%PDF-1.7'); }
+  };
+  const makeHandler = schoolFollowup => createLearningHandler({
+    store: migrationStore(config, async path => rows.get(path) || null, { schoolFollowup, schoolImport }),
+    migrationClassPath: before, schoolFollowup, drive, date: () => '2026-12-11',
+    verifyToken: async uid => ({ uid, email: {
+      'school-pupil': 'alumno@example.test', 'another-pupil': 'otro@example.test', teacher: 'elia@example.test'
+    }[uid] })
+  });
+  const media = (who, studentId, route = active) => new Request(
+    `https://example.test/api/seguimiento?studentId=${studentId}&subject=Guitarra&entryId=hoja-conservada&enrollmentPath=${route}`,
+    { headers: { Authorization: `Bearer ${who}` } }
+  );
+  const handler = makeHandler(true);
+  assert.equal((await handler(media('school-pupil', 'alumno'))).status, 200);
+  assert.equal((await handler(media('another-pupil', 'alumno'))).status, 403);
+  assert.equal((await handler(media('another-pupil', 'otro'))).status, 403);
+  assert.equal((await handler(media('school-pupil', 'alumno', origin))).status, 403);
+  assert.equal((await makeHandler(false)(media('school-pupil', 'alumno'))).status, 403);
+
+  const deniedTeacher = await handler(new Request('https://example.test/api/seguimiento', {
+    method: 'POST', headers: { Authorization: 'Bearer teacher' },
+    body: JSON.stringify({ action: 'list', studentId: 'alumno', classPath: active })
+  }));
+  assert.equal(deniedTeacher.status, 403);
+  profile.globalStatus = 'baja';
+  assert.equal((await handler(media('school-pupil', 'alumno'))).status, 403);
 });

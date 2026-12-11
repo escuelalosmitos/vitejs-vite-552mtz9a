@@ -4,11 +4,11 @@ import { followupFileUrl, requestFollowup } from './learningFollowupClient.js';
 const refreshInterval = 2 * 60 * 1000;
 const retryInterval = 15 * 1000;
 
-export default function FollowupVideo({ user, studentId, classPath, subject, entry, onClose }) {
+export default function FollowupVideo({ user, studentId, classPath, enrollmentPath, subject, entry, onClose }) {
   const player = useRef(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
-  const params = { studentId, classPath, subject, entryId: entry.id };
+  const params = { studentId, classPath, enrollmentPath, subject, entryId: entry.id };
 
   useEffect(() => {
     const video = player.current;
@@ -88,7 +88,7 @@ export default function FollowupVideo({ user, studentId, classPath, subject, ent
       video.removeEventListener('error', recoverPlayback);
       video.removeEventListener('loadedmetadata', restorePosition);
     };
-  }, [user, studentId, classPath, subject, entry.id]);
+  }, [user, studentId, classPath, enrollmentPath, subject, entry.id]);
 
   return (
     <div className="space-y-2">

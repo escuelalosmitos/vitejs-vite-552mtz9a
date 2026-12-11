@@ -1,7 +1,7 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 import { ExternalAccountClient, OAuth2Client } from 'google-auth-library';
 import { createLearningHandler, LearningError } from './learningFollowup.mjs';
-import { migrationStore, readClassMigration, readVerifiedDriveVersions } from './learningProductionMigration.mjs';
+import { migrationStore, readClassMigration, readSchoolImport, readVerifiedDriveVersions } from './learningProductionMigration.mjs';
 import { driveVerificationSettings, verifyDriveSharing } from './learningDriveVerification.mjs';
 import { learningPilotClassPaths } from '../src/components/learningPilotScope.js';
 
@@ -256,6 +256,8 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
 
   const folder = env.LEARNING_DRIVE_FOLDER;
   const verification = migration ? driveVerificationSettings(env) : null;
+  const schoolFollowup = Boolean(migration && env.VITE_LEARNING_SCHOOL_FOLLOWUP === 'true');
+  const schoolImport = schoolFollowup && verification ? readSchoolImport(env.LEARNING_SCHOOL_IMPORT) : null;
   const legacyImportConfig = migration && verification && readClassMigration(env.LEARNING_LEGACY_IMPORT);
   const legacyImport = legacyImportConfig && legacyImportConfig.classPath !== migration.classPath
     && learningPilotClassPaths(migration.classPath).has(legacyImportConfig.classPath) ? legacyImportConfig : undefined;
@@ -371,13 +373,14 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   if (checkCopies) {
     if (!migration) return null;
     const copies = [...migration.files.values(), ...(legacyImport?.files.values() || [])];
-    return async () => Promise.allSettled(copies.map(async ({ fileId, resourceType }, index) => {
+    if (env.LEARNING_SCHOOL_IMPORT_PROBE === 'true') copies.push(...(schoolImport?.values() || []));
+    const check = async ({ fileId, resourceType }, index) => {
       if (!verifiedVersions && index < migration.files.size) {
         const [file, parent] = await Promise.all([fileId, folder].map(id => driveMetadata(id, 'version')));
         if (!file.version || !parent.version) throw driveError('versions-missing');
         return { version: file.version, folderVersion: parent.version };
       }
-      const file = index < migration.files.size ? await drive.check(fileId) : await drive.verifyNew(fileId);
+      const file = verifiedVersions ? await drive.check(fileId) : await drive.verifyNew(fileId);
       const response = await drive.open(fileId, null, null, file);
       const reader = response.body?.getReader();
       try {
@@ -390,7 +393,14 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
       } finally {
         await reader?.cancel();
       }
-    }));
+    };
+    return async () => {
+      const results = [];
+      for (let offset = 0; offset < copies.length; offset += 6) {
+        results.push(...await Promise.allSettled(copies.slice(offset, offset + 6).map((copy, index) => check(copy, offset + index))));
+      }
+      return results;
+    };
   }
 
   const verifyToken = firebaseTokenVerifier(project);
@@ -434,8 +444,10 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
         store: migrationStore(migration, readAsStudent, {
           sealKey: verification?.sealKey,
           legacyImport,
+          schoolFollowup,
+          schoolImport,
           inTransaction: migrationAssignments ? assignmentWriter({ documents, readDocument: readUserDocument, commit }) : undefined
-        }), drive, migrationClassPath: migration.classPath, migrationAssignments, verifyToken
+        }), drive, migrationClassPath: migration.classPath, migrationAssignments, schoolFollowup, verifyToken
       })(request);
     }
 

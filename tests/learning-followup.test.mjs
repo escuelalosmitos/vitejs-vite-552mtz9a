@@ -414,3 +414,42 @@ test('Añadir recurso guarda de forma atómica solo para los destinatarios vigen
   assert.equal(rows.get(`${root}/students/futuro`).learningClassMigration, undefined);
   assert.equal(rows.get(`${root}/students/recupera`).learningClassMigration, undefined);
 });
+
+test('solo se renueva un vídeo asignado en la clase piloto con sesión y matrícula vigentes', async () => {
+  const rows = new Map([
+    [before, { subject: 'Guitarra', studentIds: ['alumno'], students: [{ id: 'alumno' }] }],
+    [`${root}/access/school-pupil`, { role: 'student', studentId: 'alumno', email: 'alumno@example.test' }],
+    [personPath, { classes: ['reus'], learningClassMigration: [
+      { id: 'video', classPath: before, instrument: 'Guitarra' },
+      { id: 'pdf', classPath: before, instrument: 'Guitarra' },
+      { id: 'otra-clase', classPath: after, instrument: 'Guitarra' }
+    ] }]
+  ]);
+  const config = readClassMigration(JSON.stringify({ classPath: before, files: [
+    { id: 'video', fileId: 'privado', mimeType: 'video/mp4' },
+    { id: 'pdf', fileId: 'hoja', mimeType: 'application/pdf' },
+    { id: 'otra-clase', fileId: 'ajeno', mimeType: 'video/mp4' }
+  ] }));
+  const options = { store: migrationStore(config, async path => rows.get(path) || null),
+    date: () => '2026-12-11', verifyToken: async uid => ({ uid, email: 'alumno@example.test' }) };
+  const handler = createLearningHandler({ ...options, migrationClassPath: before });
+  const session = (params = {}, authenticated = true) => new Request('https://example.test/api/seguimiento', {
+    method: 'POST', headers: authenticated ? { Authorization: 'Bearer school-pupil' } : {},
+    body: JSON.stringify({ action: 'session', studentId: 'alumno', subject: 'Guitarra', entryId: 'video', ...params })
+  });
+  const renewed = await handler(session());
+  assert.equal(renewed.status, 200);
+  assert.match(renewed.headers.get('set-cookie'), /Max-Age=300/);
+  assert.deepEqual(await renewed.json(), { ok: true });
+  assert.equal((await handler(session({}, false))).status, 401);
+  assert.equal((await handler(session({ entryId: 'pdf' }))).status, 403);
+  assert.equal((await handler(session({ entryId: 'otra-clase' }))).status, 403);
+  assert.equal((await handler(session({ classPath: after }))).status, 403);
+  assert.equal((await createLearningHandler(options)(session())).status, 403);
+  const legacySession = await handler(session({ entryId: undefined }));
+  assert.equal(legacySession.status, 200);
+  Object.assign(rows.get(personPath), { scheduledBaja: true, scheduledBajaEffectiveDate: '2026-12-11' });
+  const expired = await handler(session());
+  assert.equal(expired.status, 403);
+  assert.equal(expired.headers.has('set-cookie'), false);
+});

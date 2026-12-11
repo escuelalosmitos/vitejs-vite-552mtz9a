@@ -62,6 +62,9 @@ function publicEntry(entry) {
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
 const reply = (data, status = 200, extra = {}) => Response.json(data, { status, headers: { ...headers, ...extra } });
 const sessionCookie = 'los_mitos_recursos';
+const fileSession = user => reply({ ok: true }, 200, {
+  'Set-Cookie': `${sessionCookie}=${user.token}; Max-Age=300; Path=/api/seguimiento; HttpOnly; Secure; SameSite=Strict`
+});
 
 export function createLearningHandler({ store, drive, verifyToken, pilotStudentId, pilotReadOnly = false, migrationClassPath,
   migrationAssignments = false, date = dayInSpain, now = () => new Date() }) {
@@ -264,15 +267,13 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
         'Set-Cookie': `${sessionCookie}=; Max-Age=0; Path=/api/seguimiento; HttpOnly; Secure; SameSite=Strict`
       });
       const user = await identify(request, media);
-      if (!media && params.action === 'session') {
-        return reply({ ok: true }, 200, {
-          'Set-Cookie': `${sessionCookie}=${user.token}; Max-Age=300; Path=/api/seguimiento; HttpOnly; Secure; SameSite=Strict`
-        });
-      }
+      const sessionRequested = !media && params.action === 'session';
+      if (sessionRequested && params.entryId === undefined) return fileSession(user);
+      if (sessionRequested && !migrationClassPath) throw denied();
 
       const pilotWrite = migrationAssignments && user.email === 'paco@escuelalosmitos.com'
         && params.action === 'assignResource' && params.classPath === migrationClassPath;
-      if ((pilotReadOnly || migrationClassPath) && !media && params.action !== 'list' && !pilotWrite) throw denied();
+      if ((pilotReadOnly || migrationClassPath) && !media && !sessionRequested && params.action !== 'list' && !pilotWrite) throw denied();
       if (migrationClassPath && (params.source === 'class' || (params.classPath && params.classPath !== migrationClassPath))) throw denied();
       if (pilotStudentId) {
         if (!media && params.action === 'assignResource') {
@@ -293,13 +294,17 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       if (!instrument || instrument.length > 100) throw invalid();
       const entries = entriesPath(studentId, instrument);
 
-      if (media) {
+      if (media || sessionRequested) {
         if (!validId(entryId)) throw invalid();
         const entry = await store.get(`${entries}/${entryId}`);
         if (!entry) throw denied();
         if (!access.staff && !(entry.audience === 'mitoverso'
           ? await hasMitoverso(access, studentId)
           : teachesInstrument(access, entry.instrument))) throw denied();
+        if (sessionRequested) {
+          if (!entry.fileId || !entry.resourceType?.startsWith('video/')) throw denied();
+          return fileSession(user);
+        }
         return await protectedFile(request, entry);
       }
       if (action === 'list') {

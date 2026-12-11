@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { openFollowupFile, requestFollowup } from './learningFollowupClient.js';
+import { learningMigrationClassPath, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
+import FollowupVideo from './FollowupVideo.jsx';
 
 const button = 'rounded-xl border border-zinc-200 px-3 py-2 text-sm font-bold text-slate-800 hover:bg-zinc-100 disabled:opacity-50';
 const field = 'w-full rounded-xl border border-zinc-200 bg-white p-3 text-sm text-slate-800';
 const formatDate = value => new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value));
+const isPilotVideo = entry => Boolean(learningMigrationClassPath && entry.resourceType?.startsWith('video/'));
 
 export default function StudentLearningFollowup({ user, studentId, classPath, subject, resources = [], readOnly = false }) {
   const [params, setParams] = useState(null);
@@ -13,8 +15,10 @@ export default function StudentLearningFollowup({ user, studentId, classPath, su
   const [error, setError] = useState('');
   const [writing, setWriting] = useState(false);
   const [requestId, setRequestId] = useState('');
+  const [videoId, setVideoId] = useState('');
 
   const load = useCallback(async (archived, pageCursor = '', signal) => {
+    if (!pageCursor) setVideoId('');
     setBusy(true);
     setWriting(false);
     setError('');
@@ -102,15 +106,21 @@ export default function StudentLearningFollowup({ user, studentId, classPath, su
           <p className="text-xs text-zinc-600">{entry.author} · {formatDate(entry.createdAt)}</p>
           {entry.notes && <p className="whitespace-pre-wrap break-words text-sm">{entry.notes}</p>}
           <div className="flex flex-wrap gap-2">
-            {entry.resourceType && <button type="button" className={button} onClick={() => {
+            {entry.resourceType && entry.id !== videoId && <button type="button" className={button} onClick={() => {
               setError('');
+              if (isPilotVideo(entry)) {
+                setVideoId(entry.id);
+                return;
+              }
               openFollowupFile(user, { studentId, classPath, subject, entryId: entry.id }).catch(err => setError(err.message));
-            }}>Abrir recurso</button>}
+            }}>{isPilotVideo(entry) ? 'Reproducir vídeo' : 'Abrir recurso'}</button>}
             {entry.externalUrl && <a className={button} href={entry.externalUrl} target="_blank" rel="noopener noreferrer">Abrir enlace externo</a>}
             {classPath && !readOnly && <button type="button" className={button} disabled={busy} onClick={() => archive(entry)}>
               {entry.archivedAt ? 'Volver a pendientes' : 'Archivar'}
             </button>}
           </div>
+          {entry.id === videoId && <FollowupVideo key={entry.id} user={user} studentId={studentId} classPath={classPath}
+            subject={subject} entry={entry} onClose={() => setVideoId('')} />}
         </li>)}
       </ul>
       {cursor && <button type="button" className={button} disabled={busy} onClick={() => load(params.archived, cursor)}>Ver más</button>}

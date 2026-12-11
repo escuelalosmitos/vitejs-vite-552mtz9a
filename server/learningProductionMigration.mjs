@@ -37,7 +37,7 @@ export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
   }
 }
 
-export function migrationStore(config, fetchDocument, { sealKey, inTransaction, previewFile, previewVideo } = {}) {
+export function migrationStore(config, fetchDocument, { sealKey, inTransaction, previewFile, previewVideos } = {}) {
   const cache = new Map();
   const markerPrefix = `${config.classPath}/personalResourceAssignments/`;
   const isMarker = path => path.startsWith(markerPrefix) && idPattern.test(path.slice(markerPrefix.length));
@@ -62,12 +62,13 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
         const proof = unsealDriveFile(sealKey, studentId, item);
         return proof ? [{ ...item, fileId: proof.fileId, driveProof: proof, audience: 'class' }] : [];
       });
-    if (previewVideo?.studentId === studentId) {
+    if (previewVideos?.studentId === studentId) {
       const ownerClass = await read(config.classPath);
       if (ownerClass?.subject && subjectKey(ownerClass.subject) === instrument) {
-        saved.push({ id: 'video-prueba-preview', title: 'Prueba de vídeo de 12 minutos', fileId: previewVideo.fileId,
-          resourceType: 'video/mp4', audience: 'class', instrument: ownerClass.subject, archivedAt: '',
-          createdAt: '2026-12-11T00:00:00.000Z', author: 'Escuela Los Mitos' });
+        for (const video of previewVideos.files) {
+          saved.push({ ...video, resourceType: 'video/mp4', audience: 'class', instrument: ownerClass.subject,
+            archivedAt: '', createdAt: '2026-12-11T00:00:00.000Z', author: 'Escuela Los Mitos' });
+        }
       }
     }
     return saved.sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));

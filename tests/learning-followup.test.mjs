@@ -425,7 +425,10 @@ test('el Preview guarda y entrega un documento solo a la ficha ficticia', async 
   const config = { classPath: before, files: new Map() };
   const store = migrationStore(config, read, {
     previewFile: 'archivo-prueba',
-    previewVideo: { studentId: 'alumno', fileId: 'video-privado' },
+    previewVideos: { studentId: 'alumno', files: [
+      { id: 'video-prueba-preview', title: 'Vídeo de prueba', fileId: 'video-privado' },
+      { id: 'leccion-real-prueba-preview', title: 'Lección de prueba', fileId: 'leccion-privada' }
+    ] },
     inTransaction: operation => operation(read, (path, entry) => {
       assert.equal(path, personPath);
       rows.get(path).learningClassMigration = [entry];
@@ -458,6 +461,7 @@ test('el Preview guarda y entrega un documento solo a la ficha ficticia', async 
   assert.equal(list.entries.find(entry => entry.id === 'prueba')?.title, assignment.title);
   const video = list.entries.find(entry => entry.id === 'video-prueba-preview');
   assert.equal(video.resourceType, 'video/mp4');
+  assert.equal(list.entries.find(entry => entry.id === 'leccion-real-prueba-preview')?.resourceType, 'video/mp4');
   assert.ok(list.entries.every(entry => !entry.fileId));
   const renewal = { ...params, action: 'session', entryId: video.id };
   const session = await post('school-pupil', renewal);

@@ -115,8 +115,10 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   const pilotClassPath = env.LEARNING_PILOT_CLASS_PATH;
   const pilotFileId = env.LEARNING_PILOT_FILE_ID;
   const previewOnly = pilotClassPath !== undefined || pilotFileId !== undefined;
-  const pilotVideoFileId = previewOnly && identifier.test(env.LEARNING_PILOT_VIDEO_FILE_ID || '')
-    ? env.LEARNING_PILOT_VIDEO_FILE_ID : '';
+  const previewVideos = previewOnly ? [
+    { id: 'video-prueba-preview', title: 'Prueba de vídeo de 12 minutos', fileId: env.LEARNING_PILOT_VIDEO_FILE_ID },
+    { id: 'leccion-real-prueba-preview', title: 'Ritmo Ranchera · Lección de prueba', fileId: env.LEARNING_PILOT_REAL_LESSON_FILE_ID }
+  ].filter(video => identifier.test(video.fileId || '')) : [];
   const migration = env.LEARNING_CLASS_MIGRATION === undefined ? undefined : readClassMigration(env.LEARNING_CLASS_MIGRATION);
   if (![project, projectNumber, pool, provider].every(value => value && identifier.test(value))
     || (pilotStudentId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(pilotStudentId))
@@ -415,7 +417,7 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     return createLearningHandler({
       store: migrationStore(config, readAsStudent, {
         previewFile: previewOnly ? pilotFileId : undefined,
-        previewVideo: pilotVideoFileId ? { studentId: pilotStudentId, fileId: pilotVideoFileId } : undefined,
+        previewVideos: previewVideos.length ? { studentId: pilotStudentId, files: previewVideos } : undefined,
         sealKey: verification?.sealKey,
         inTransaction: migrationAssignments ? assignmentWriter({ documents, readDocument: readUserDocument, commit }) : undefined
       }), drive, migrationClassPath: config.classPath, migrationAssignments, pilotStudentId, verifyToken

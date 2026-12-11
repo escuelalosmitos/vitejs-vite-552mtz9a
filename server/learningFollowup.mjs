@@ -271,8 +271,8 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       if (sessionRequested && params.entryId === undefined) return fileSession(user);
       if (sessionRequested && !migrationClassPath) throw denied();
 
-      const pilotWrite = migrationAssignments && user.email === 'paco@escuelalosmitos.com'
-        && params.action === 'assignResource' && params.classPath === migrationClassPath;
+      const pilotWrite = migrationAssignments && user.email === 'paco@escuelalosmitos.com' && params.classPath === migrationClassPath
+        && (params.action === 'assignResource' || params.action === 'archive');
       if ((pilotReadOnly || migrationClassPath) && !media && !sessionRequested && params.action !== 'list' && !pilotWrite) throw denied();
       if (migrationClassPath && (params.source === 'class' || (params.classPath && params.classPath !== migrationClassPath))) throw denied();
       if (pilotStudentId) {
@@ -289,6 +289,17 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       }
       if (!media && params.action === 'assignResource') return await assignResource(user, params);
       const { studentId, classPath, subject, entryId, action } = params;
+      if (!media && pilotWrite && action === 'archive') {
+        if (!validId(studentId) || !validId(entryId) || typeof params.archived !== 'boolean') throw invalid();
+        return await store.transaction(async transaction => {
+          const [student, clase] = await Promise.all([transaction.get(studentPath(studentId)), transaction.get(classPath)]);
+          if (!student || !clase?.subject || ['baja', 'impago'].includes(normalize(student.globalStatus))
+            || !seatIsCurrent(clase, student, studentId, date())) throw denied();
+          const archivedAt = params.archived ? now().toISOString() : '';
+          const entry = transaction.setArchived(studentId, student, clase.subject, entryId, archivedAt);
+          return reply({ entry: publicEntry(entry) });
+        });
+      }
       const access = await authorize(user, studentId, classPath, subject);
       const instrument = String(access.subject || '').trim();
       if (!instrument || instrument.length > 100) throw invalid();

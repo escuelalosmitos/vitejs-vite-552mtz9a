@@ -5083,6 +5083,8 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             <StudentLearningFollowup user={user} studentId={followupStudent.student.id}
               classPath={followupStudent.session.refPath} subject={followupStudent.session.subject}
               readOnly={Boolean(learningMigrationClassPath)}
+              allowArchive={learningPilotAssignmentsEnabled && followupStudent.session.refPath === learningMigrationClassPath
+                && user?.email?.toLowerCase() === ADMIN_EMAIL}
               resources={(followupStudent.session.resources || []).filter(resource => (resource.protectedFileId || isGoogleDriveLink(resource.url))
                 && resource.targetScope !== 'teachers' && resource.visibleToStudents !== false
                 && (resource.targetScope !== 'students' || resource.targetStudentIds?.includes(followupStudent.student.id)))} />

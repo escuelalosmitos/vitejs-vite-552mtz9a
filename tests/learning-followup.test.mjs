@@ -4,7 +4,7 @@ import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createLearningHandler, LearningError } from '../server/learningFollowup.mjs';
-import { firebaseTokenVerifier } from '../server/learningFollowupGoogle.mjs';
+import { assignmentWriter, firebaseTokenVerifier } from '../server/learningFollowupGoogle.mjs';
 import { migrationStore, readClassMigration, readVerifiedDriveVersions } from '../server/learningProductionMigration.mjs';
 import { verifyDriveSharing } from '../server/learningDriveVerification.mjs';
 
@@ -452,4 +452,77 @@ test('solo se renueva un vídeo asignado en la clase piloto con sesión y matrí
   const expired = await handler(session());
   assert.equal(expired.status, 403);
   assert.equal(expired.headers.has('set-cookie'), false);
+});
+
+test('el profesor del piloto archiva y devuelve a pendientes una asignación individual sin perder cambios concurrentes', async () => {
+  const toFields = values => Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { stringValue: value }]));
+  const entry = (id, classPath = before) => ({ mapValue: { fields: toFields({ id, classPath, instrument: 'Guitarra' }) } });
+  const array = values => ({ arrayValue: { values } });
+  const existing = entry('migrado');
+  const foreign = entry('otra', after);
+  const concurrent = entry('otra-asignacion');
+  const firstVersion = '2026-12-11T09:00:00Z';
+  const secondVersion = '2026-12-11T09:01:00Z';
+  const classData = { subject: 'Guitarra', studentIds: ['alumno'], students: [{ id: 'alumno' }] };
+  const doc = { updateTime: firstVersion, fields: { ...toFields({ globalStatus: 'activo' }),
+    learningClassMigration: array([existing, foreign]) } };
+  const clazz = { updateTime: firstVersion, fields: { ...toFields({ subject: classData.subject }),
+    studentIds: array(classData.studentIds.map(id => ({ stringValue: id }))),
+    students: array(classData.students.map(student => ({ mapValue: { fields: toFields(student) } }))) } };
+  const read = async path => path === personPath ? doc : path === before ? clazz : null;
+  const config = readClassMigration(JSON.stringify({ classPath: before,
+    files: [{ id: 'migrado', fileId: 'original-privado', mimeType: 'application/pdf' }] }));
+  const documents = 'projects/demo-escuela-seguridad/databases/(default)/documents';
+  let commits = 0;
+  const inTransaction = assignmentWriter({ documents, readDocument: read, async commit({ writes }) {
+    const [update, verify] = writes;
+    assert.deepEqual(update.updateMask.fieldPaths, ['learningClassMigration']);
+    assert.equal(update.update.name, `${documents}/${personPath}`);
+    assert.equal(verify.verify, `${documents}/${before}`);
+    assert.equal(update.currentDocument.updateTime, doc.updateTime);
+    if (++commits === 1) {
+      doc.updateTime = secondVersion;
+      doc.fields.learningClassMigration = array([existing, foreign, concurrent]);
+      throw Object.assign(new Error('Cambió la ficha'), { reason: 'FAILED_PRECONDITION' });
+    }
+    assert.deepEqual(update.update.fields.learningClassMigration.arrayValue.values.slice(1), [foreign, concurrent]);
+    doc.fields.learningClassMigration = update.update.fields.learningClassMigration;
+  } });
+  const readFollowup = async path => {
+    if (path === before) return classData;
+    if (path === `${root}/access/alumno`) return { role: 'student', studentId: 'alumno', email: 'alumno@example.test' };
+    if (path !== personPath) return null;
+    const records = doc.fields.learningClassMigration.arrayValue.values;
+    return { classes: ['reus'], learningClassMigration: records.map(row => Object.fromEntries(
+      Object.entries(row.mapValue.fields).map(([key, value]) => [key, value.stringValue]))) };
+  };
+  const post = (who, overrides = {}) => {
+    const handler = createLearningHandler({ store: migrationStore(config, readFollowup, { inTransaction }),
+      migrationClassPath: before, migrationAssignments: true, date: () => '2026-12-11',
+      now: () => new Date('2026-12-11T10:00:00Z'), verifyToken: async uid => ({ uid,
+        email: uid === 'paco' ? 'paco@escuelalosmitos.com' : 'alumno@example.test' }) });
+    return handler(new Request('https://example.test/api/seguimiento', {
+      method: 'POST', headers: { Authorization: `Bearer ${who}` }, body: JSON.stringify({
+        action: 'archive', studentId: 'alumno', classPath: before, entryId: 'migrado', archived: true, ...overrides
+      })
+    }));
+  };
+  assert.equal((await post('alumno')).status, 403);
+  assert.equal((await post('paco', { classPath: after })).status, 403);
+  assert.equal((await post('paco', { entryId: 'otra' })).status, 404);
+  const archived = await post('paco');
+  assert.equal(archived.status, 200);
+  const result = await archived.json();
+  assert.equal(result.entry.archivedAt, '2026-12-11T10:00:00.000Z');
+  assert.equal(result.entry.fileId, undefined);
+  const pending = await (await post('paco', { action: 'list', archived: false })).json();
+  const history = await (await post('alumno', { action: 'list', classPath: undefined, subject: classData.subject, archived: true })).json();
+  assert.deepEqual(pending.entries, []);
+  assert.deepEqual(history.entries.map(item => item.id), ['migrado']);
+  assert.equal((await post('paco')).status, 200);
+  assert.equal(commits, 2);
+  assert.equal((await (await post('paco', { archived: false })).json()).entry.archivedAt, '');
+  const restored = await (await post('paco', { action: 'list', archived: false })).json();
+  assert.deepEqual(restored.entries.map(item => item.id), ['migrado']);
+  assert.equal(doc.fields.globalStatus.stringValue, 'activo');
 });

@@ -46,6 +46,15 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction }
     return cache.get(path);
   }
 
+  function resolveEntry(studentId, item) {
+    const fixed = config.files.get(item.id);
+    if (fixed) return { ...item, ...fixed, audience: 'class' };
+    if (!sealKey || item.source !== 'portal') return null;
+    if (!item.sealedFile) return item.externalUrl ? { ...item, audience: 'class' } : null;
+    const proof = unsealDriveFile(sealKey, studentId, item);
+    return proof ? { ...item, fileId: proof.fileId, driveProof: proof, audience: 'class' } : null;
+  }
+
   async function entries(path) {
     if (!path.startsWith(studentPrefix)) return [];
     const [studentId, profiles, instrument, collection] = path.slice(studentPrefix.length).split('/');
@@ -53,14 +62,7 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction }
     const student = await read(`${studentPrefix}${studentId}`);
     const items = Array.isArray(student?.learningClassMigration) ? student.learningClassMigration : [];
     return items.filter(item => item.classPath === config.classPath && subjectKey(item.instrument) === instrument)
-      .flatMap(item => {
-        const fixed = config.files.get(item.id);
-        if (fixed) return [{ ...item, ...fixed, audience: 'class' }];
-        if (!sealKey || item.source !== 'portal') return [];
-        if (!item.sealedFile) return item.externalUrl ? [{ ...item, audience: 'class' }] : [];
-        const proof = unsealDriveFile(sealKey, studentId, item);
-        return proof ? [{ ...item, fileId: proof.fileId, driveProof: proof, audience: 'class' }] : [];
-      })
+      .map(item => resolveEntry(studentId, item)).filter(Boolean)
       .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
   }
 
@@ -75,8 +77,19 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction }
         || (path.startsWith(studentPrefix) && idPattern.test(path.slice(studentPrefix.length)))) return read(path);
       return null;
     },
-    transaction: inTransaction && (operation => inTransaction((get, append, create) => operation({
+    transaction: inTransaction && (operation => inTransaction((get, append, create, setArchiveDate) => operation({
       get,
+      setArchived(studentId, student, instrument, entryId, requestedDate) {
+        const items = Array.isArray(student.learningClassMigration) ? student.learningClassMigration : [];
+        const index = items.findIndex(item => item.id === entryId && item.classPath === config.classPath
+          && subjectKey(item.instrument) === subjectKey(instrument));
+        const entry = index < 0 ? null : resolveEntry(studentId, items[index]);
+        if (!entry) throw new LearningError(404, 'No se encuentra la entrada.');
+        const currentDate = entry.archivedAt || '';
+        const archivedAt = requestedDate ? currentDate || requestedDate : '';
+        if (currentDate !== archivedAt) setArchiveDate(`${studentPrefix}${studentId}`, index, archivedAt);
+        return { ...entry, archivedAt };
+      },
       create(path, entry) {
         if (isMarker(path)) {
           create(path, entry);

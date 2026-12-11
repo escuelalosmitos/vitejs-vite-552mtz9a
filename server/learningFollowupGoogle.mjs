@@ -35,12 +35,14 @@ export function assignmentWriter({ documents, readDocument, commit }) {
   return async operation => {
     for (let attempt = 0; attempt < 3; attempt++) {
       const versions = new Map();
+      const snapshots = new Map();
       const modified = new Set();
       const writes = [];
       const get = async path => {
         const document = await readDocument(path, true);
         if (document && typeof document.updateTime !== 'string') throw new Error('Firestore omitted the document version');
         versions.set(path, document ? { updateTime: document.updateTime } : { exists: false });
+        snapshots.set(path, document);
         return document ? inflate(document) : null;
       };
       const append = (path, entry) => {
@@ -57,7 +59,21 @@ export function assignmentWriter({ documents, readDocument, commit }) {
         writes.push({ update: { name: `${documents}/${path}`, ...serialize(entry) }, currentDocument: { exists: false } });
       };
 
-      const result = await operation(get, append, create);
+      const setArchiveDate = (path, index, archivedAt) => {
+        const currentDocument = versions.get(path);
+        const entries = snapshots.get(path)?.fields?.learningClassMigration?.arrayValue?.values;
+        const original = entries?.[index]?.mapValue?.fields;
+        if (!currentDocument?.updateTime || !original) throw new Error('Firestore archive requires a previously read entry');
+        const next = entries.slice();
+        next[index] = { mapValue: { fields: { ...original, archivedAt: { stringValue: archivedAt } } } };
+        modified.add(path);
+        writes.push({
+          update: { name: `${documents}/${path}`, fields: { learningClassMigration: { arrayValue: { values: next } } } },
+          updateMask: { fieldPaths: ['learningClassMigration'] }, currentDocument
+        });
+      };
+
+      const result = await operation(get, append, create, setArchiveDate);
       if (!writes.length) return result;
       // Like the web SDK, verify the versions of documents that were read but not modified.
       for (const [path, currentDocument] of versions) {

@@ -3,6 +3,7 @@ import { learningMigrationClassPath, openFollowupFile, requestFollowup } from '.
 import FollowupVideo from './FollowupVideo.jsx';
 
 const button = 'rounded-xl border border-zinc-200 px-3 py-2 text-sm font-bold text-slate-800 hover:bg-zinc-100 disabled:opacity-50';
+const statusButton = 'min-h-11 rounded-lg px-3 py-2 text-sm font-bold text-slate-600 hover:bg-white hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700 aria-pressed:bg-slate-900 aria-pressed:text-white aria-pressed:shadow-sm aria-pressed:hover:bg-slate-800 aria-pressed:hover:text-white disabled:cursor-wait';
 const field = 'w-full rounded-xl border border-zinc-200 bg-white p-3 text-sm text-slate-800';
 const formatDate = value => new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value));
 const isPilotVideo = entry => Boolean(learningMigrationClassPath && entry.resourceType?.startsWith('video/'));
@@ -70,11 +71,13 @@ export default function StudentLearningFollowup({ user, studentId, classPath, su
   }
 
   return (
-    <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-4 text-slate-800">
+    <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-4 text-left text-slate-800">
       <h3 className="font-black">{classPath ? 'Seguimiento individual' : 'Mi seguimiento'}</h3>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={button} disabled={busy} aria-pressed={params?.archived === false} onClick={() => load(false)}>Pendientes</button>
-        <button type="button" className={button} disabled={busy} aria-pressed={params?.archived === true} onClick={() => load(true)}>Archivados</button>
+        <div role="group" aria-label="Estado de las tareas" className="grid w-full max-w-sm grid-cols-2 gap-1 rounded-xl bg-zinc-100 p-1">
+          <button type="button" className={statusButton} disabled={busy} aria-pressed={params?.archived === false} onClick={() => load(false)}>Pendientes</button>
+          <button type="button" className={statusButton} disabled={busy} aria-pressed={params?.archived === true} onClick={() => load(true)}>Archivados</button>
+        </div>
         {classPath && !readOnly && params && !writing && <button type="button" className={button} disabled={busy} onClick={() => {
           setRequestId(crypto.randomUUID());
           setWriting(true);

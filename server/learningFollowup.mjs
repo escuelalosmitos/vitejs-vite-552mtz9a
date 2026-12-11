@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { cancelledServiceKeys } from '../src/components/fixedServicesUtils.js';
+import { learningPilotClassPaths } from '../src/components/learningPilotScope.js';
 
 const app = 'artifacts/default-app-id';
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -68,6 +69,8 @@ const fileSession = user => reply({ ok: true }, 200, {
 
 export function createLearningHandler({ store, drive, verifyToken, pilotStudentId, pilotReadOnly = false, migrationClassPath,
   migrationAssignments = false, date = dayInSpain, now = () => new Date() }) {
+  const migrationClasses = learningPilotClassPaths(migrationClassPath);
+
   async function identify(request, media) {
     const header = request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9._-]+)$/)?.[1];
     const cookie = (request.headers.get('cookie') || '').match(/(?:^|;\s*)los_mitos_recursos=([A-Za-z0-9._-]+)(?:;|$)/)?.[1];
@@ -271,10 +274,11 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       if (sessionRequested && params.entryId === undefined) return fileSession(user);
       if (sessionRequested && !migrationClassPath) throw denied();
 
-      const pilotWrite = migrationAssignments && user.email === 'paco@escuelalosmitos.com' && params.classPath === migrationClassPath
+      const inPilotClass = migrationClasses.has(params.classPath);
+      const pilotWrite = migrationAssignments && user.email === 'paco@escuelalosmitos.com' && inPilotClass
         && (params.action === 'assignResource' || params.action === 'archive');
       if ((pilotReadOnly || migrationClassPath) && !media && !sessionRequested && params.action !== 'list' && !pilotWrite) throw denied();
-      if (migrationClassPath && (params.source === 'class' || (params.classPath && params.classPath !== migrationClassPath))) throw denied();
+      if (migrationClassPath && (params.source === 'class' || (params.classPath && !inPilotClass))) throw denied();
       if (pilotStudentId) {
         if (!media && params.action === 'assignResource') {
           if (params.targetScope !== 'students' || !Array.isArray(params.targetStudentIds)
@@ -296,7 +300,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
           if (!student || !clase?.subject || ['baja', 'impago'].includes(normalize(student.globalStatus))
             || !seatIsCurrent(clase, student, studentId, date())) throw denied();
           const archivedAt = params.archived ? now().toISOString() : '';
-          const entry = transaction.setArchived(studentId, student, clase.subject, entryId, archivedAt);
+          const entry = transaction.setArchived(studentId, student, clase.subject, entryId, archivedAt, classPath);
           return reply({ entry: publicEntry(entry) });
         });
       }
@@ -307,7 +311,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
 
       if (media || sessionRequested) {
         if (!validId(entryId)) throw invalid();
-        const entry = await store.get(`${entries}/${entryId}`);
+        const entry = await store.get(`${entries}/${entryId}`, classPath);
         if (!entry) throw denied();
         if (!access.staff && !(entry.audience === 'mitoverso'
           ? await hasMitoverso(access, studentId)
@@ -322,7 +326,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
         const hasClass = access.staff || teachesInstrument(access, instrument);
         const canUseMitoverso = access.staff || await hasMitoverso(access, studentId);
         if (!hasClass && !canUseMitoverso) throw denied();
-        const page = await store.list(entries, pageSize, params.cursor, params.archived === true);
+        const page = await store.list(entries, pageSize, params.cursor, params.archived === true, classPath);
         const rows = page.items.filter(entry => entry.audience === 'mitoverso' ? canUseMitoverso : hasClass);
         return reply({ entries: rows.map(publicEntry), cursor: page.cursor });
       }

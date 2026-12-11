@@ -526,3 +526,61 @@ test('el profesor del piloto archiva y devuelve a pendientes una asignación ind
   assert.deepEqual(restored.entries.map(item => item.id), ['migrado']);
   assert.equal(doc.fields.globalStatus.stringValue, 'activo');
 });
+
+test('el segundo piloto comparte las funciones del primero y mantiene aisladas las asignaciones de cada clase', async () => {
+  const classes = `${root}/users/paco_escuelalosmitos_com/recurringClasses`;
+  const monday = `${classes}/1779536427657`;
+  const saturday = `${classes}/1788256365909`;
+  const mondayStudent = `${root}/students/lunes`;
+  const saturdayStudent = `${root}/students/sabado`;
+  const guitarClass = studentId => ({ subject: 'Guitarra', studentIds: [studentId], students: [{ id: studentId }] });
+  const rows = new Map([
+    [monday, guitarClass('lunes')],
+    [saturday, guitarClass('sabado')],
+    [mondayStudent, { classes: ['1779536427657'], learningClassMigration: [
+      { id: 'migrado', classPath: monday, instrument: 'Guitarra' }
+    ] }],
+    [saturdayStudent, { classes: ['1788256365909'], learningClassMigration: [
+      { id: 'migrado', classPath: saturday, instrument: 'Guitarra', source: 'preview' }
+    ] }],
+    [`${root}/access/sabado`, { role: 'student', studentId: 'sabado', email: 'sabado@example.test' }]
+  ]);
+  const read = async path => rows.get(path) || null;
+  const config = readClassMigration(JSON.stringify({ classPath: monday,
+    files: [{ id: 'migrado', fileId: 'copia-del-lunes', mimeType: 'application/pdf' }] }));
+  const inTransaction = operation => operation(read,
+    (path, entry) => rows.get(path).learningClassMigration.push(entry),
+    (path, entry) => rows.set(path, entry),
+    (path, index, archivedAt) => { rows.get(path).learningClassMigration[index].archivedAt = archivedAt; });
+  const post = (who, params) => createLearningHandler({
+    store: migrationStore(config, read, { inTransaction, sealKey: 'b'.repeat(64) }),
+    migrationClassPath: monday, migrationAssignments: true,
+    date: () => '2026-12-11',
+    verifyToken: async uid => ({ uid, email: uid === 'paco' ? 'paco@escuelalosmitos.com' : 'sabado@example.test' })
+  })(new Request('https://example.test/api/seguimiento', {
+    method: 'POST', headers: { Authorization: `Bearer ${who}` }, body: JSON.stringify(params)
+  }));
+  const studentList = { action: 'list', studentId: 'sabado', subject: 'Guitarra' };
+  const initial = await post('sabado', studentList);
+  assert.equal(initial.status, 200);
+  assert.deepEqual((await initial.json()).entries, []);
+
+  const assignment = { action: 'assignResource', classPath: saturday, requestId: 'nueva',
+    title: 'Tarea del sábado', url: 'https://example.test/lectura', targetScope: 'students', targetStudentIds: ['sabado'] };
+  assert.equal((await post('paco', assignment)).status, 201);
+  assert.equal((await post('paco', assignment)).status, 200);
+  assert.deepEqual((await (await post('sabado', studentList)).json()).entries.map(entry => entry.id), ['nueva']);
+  const mondayList = await post('paco', { action: 'list', studentId: 'lunes', classPath: monday });
+  assert.deepEqual((await mondayList.json()).entries.map(entry => entry.id), ['migrado']);
+  const otherClassList = await post('paco', { ...studentList, classPath: monday });
+  assert.deepEqual((await otherClassList.json()).entries, []);
+
+  const archive = { action: 'archive', studentId: 'sabado', classPath: saturday, entryId: 'nueva', archived: true };
+  assert.equal((await post('sabado', archive)).status, 403);
+  assert.equal((await post('paco', { ...archive, classPath: monday })).status, 403);
+  assert.equal((await post('paco', { ...archive, entryId: 'migrado' })).status, 404);
+  assert.equal((await post('paco', archive)).status, 200);
+  assert.deepEqual((await (await post('sabado', { ...studentList, archived: true })).json()).entries.map(entry => entry.id), ['nueva']);
+  assert.equal((await post('paco', { ...archive, archived: false })).status, 200);
+  assert.deepEqual((await (await post('sabado', studentList)).json()).entries.map(entry => entry.id), ['nueva']);
+});

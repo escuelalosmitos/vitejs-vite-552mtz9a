@@ -25,7 +25,7 @@ import VacationClassCard from './VacationClassCard.jsx';
 import TeacherContactCard from './TeacherContactCard.jsx';
 import StudentInbox from './StudentInbox.jsx';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
-import { learningFollowupEnabled, learningMigrationClassPath, openFollowupFile } from './learningFollowupClient.js';
+import { learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, openFollowupFile } from './learningFollowupClient.js';
 import { getGymusikInstruments } from './gymusikUtils.js';
 import { getExpansionStartDate, getPublicExpansionClasses, compareClassWeekdayAndTime } from './classExpansionUtils.js';
 import { describeCancellation } from './schoolWorkflowUtils.js';
@@ -6695,17 +6695,19 @@ END:VCALENDAR`;
                 const myStudentEntry = getStudentEntryInClass(clase, profile.id);
                 const isRecoveryClassForMe = myStudentEntry?.isRecovery === true;
                 const isTemporaryRelocationClassForMe = myStudentEntry?.isTemporaryRelocation === true || clase.isTemporaryRelocationClass === true;
-                const migrated = learningMigrationClassPath && Array.isArray(profile.learningClassMigration)
-                  ? profile.learningClassMigration.filter(entry => entry.classPath === learningMigrationClassPath) : [];
+                const assignedClassPath = getClassRefPath(assignedClass);
+                const isPilotClass = learningMigrationClasses.has(assignedClassPath);
+                const migrated = Array.isArray(profile.learningClassMigration)
+                  ? profile.learningClassMigration.filter(entry => learningMigrationClasses.has(entry.classPath) && entry.source !== 'preview') : [];
                 const hasMigratedInstrument = migrated.some(entry =>
                   String(entry.instrument || '').trim().toLowerCase() === String(clase.subject || '').trim().toLowerCase());
-                const hiddenLegacyIds = new Set(learningFollowupEnabled && getClassRefPath(assignedClass) === learningMigrationClassPath
-                  ? migrated.filter(entry => entry.hideLegacy === true).map(entry => entry.legacyId) : []);
+                const hiddenLegacyIds = new Set(learningFollowupEnabled && isPilotClass
+                  ? migrated.filter(entry => entry.classPath === assignedClassPath && entry.hideLegacy === true).map(entry => entry.legacyId) : []);
                 const visibleClassResources = getVisibleClassResourcesForStudent(clase).filter(resource => !hiddenLegacyIds.has(resource.id));
                 const hasVisibleClassNotes = Boolean(String(clase.notes || '').trim()) && !isRecoveryClassForMe;
                 const tasksPanelKey = getClassTasksPanelKey(clase, idx);
                 const isTasksPanelExpanded = expandedClassTasks[tasksPanelKey] === true;
-                const hasPersonalFollowup = learningFollowupEnabled && (!learningMigrationClassPath || hasMigratedInstrument)
+                const hasPersonalFollowup = learningFollowupEnabled && (!learningMigrationClassPath || isPilotClass || hasMigratedInstrument)
                   && clase.subject && fixedMyClasses.includes(assignedClass)
                   && isStudentEntryActiveOnDate(getStudentEntryInClass(assignedClass, profile.id) || {}, profile);
 

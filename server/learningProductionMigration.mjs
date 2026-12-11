@@ -1,5 +1,6 @@
 import { LearningError } from './learningFollowup.mjs';
 import { sealDriveFile, unsealDriveFile } from './learningDriveVerification.mjs';
+import { learningPilotClassPaths } from '../src/components/learningPilotScope.js';
 
 const app = 'artifacts/default-app-id';
 const idPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -39,15 +40,18 @@ export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
 
 export function migrationStore(config, fetchDocument, { sealKey, inTransaction } = {}) {
   const cache = new Map();
-  const markerPrefix = `${config.classPath}/personalResourceAssignments/`;
-  const isMarker = path => path.startsWith(markerPrefix) && idPattern.test(path.slice(markerPrefix.length));
+  const pilotPaths = learningPilotClassPaths(config.classPath);
+  const isMarker = path => {
+    const parts = path.split('/personalResourceAssignments/');
+    return parts.length === 2 && pilotPaths.has(parts[0]) && idPattern.test(parts[1]);
+  };
   function read(path) {
     if (!cache.has(path)) cache.set(path, fetchDocument(path));
     return cache.get(path);
   }
 
   function resolveEntry(studentId, item) {
-    const fixed = config.files.get(item.id);
+    const fixed = item.classPath === config.classPath ? config.files.get(item.id) : null;
     if (fixed) return { ...item, ...fixed, audience: 'class' };
     if (!sealKey || item.source !== 'portal') return null;
     if (!item.sealedFile) return item.externalUrl ? { ...item, audience: 'class' } : null;
@@ -55,33 +59,34 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction }
     return proof ? { ...item, fileId: proof.fileId, driveProof: proof, audience: 'class' } : null;
   }
 
-  async function entries(path) {
+  async function entries(path, classPath) {
     if (!path.startsWith(studentPrefix)) return [];
     const [studentId, profiles, instrument, collection] = path.slice(studentPrefix.length).split('/');
     if (!idPattern.test(studentId) || profiles !== 'learningProfiles' || collection !== 'learningEntries') return [];
     const student = await read(`${studentPrefix}${studentId}`);
     const items = Array.isArray(student?.learningClassMigration) ? student.learningClassMigration : [];
-    return items.filter(item => item.classPath === config.classPath && subjectKey(item.instrument) === instrument)
+    return items.filter(item => pilotPaths.has(item.classPath) && (!classPath || item.classPath === classPath)
+      && subjectKey(item.instrument) === instrument)
       .map(item => resolveEntry(studentId, item)).filter(Boolean)
       .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
   }
 
   return {
-    async get(path) {
+    async get(path, classPath) {
       if (path.includes('/learningEntries/')) {
         const index = path.lastIndexOf('/');
-        return (await entries(path.slice(0, index))).find(item => item.id === path.slice(index + 1)) || null;
+        return (await entries(path.slice(0, index), classPath)).find(item => item.id === path.slice(index + 1)) || null;
       }
-      if (path.startsWith(`${app}/access/`) || path.startsWith(`${app}/staffAccess/`) || path === config.classPath
+      if (path.startsWith(`${app}/access/`) || path.startsWith(`${app}/staffAccess/`) || pilotPaths.has(path)
         || (inTransaction && isMarker(path))
         || (path.startsWith(studentPrefix) && idPattern.test(path.slice(studentPrefix.length)))) return read(path);
       return null;
     },
     transaction: inTransaction && (operation => inTransaction((get, append, create, setArchiveDate) => operation({
       get,
-      setArchived(studentId, student, instrument, entryId, requestedDate) {
+      setArchived(studentId, student, instrument, entryId, requestedDate, classPath) {
         const items = Array.isArray(student.learningClassMigration) ? student.learningClassMigration : [];
-        const index = items.findIndex(item => item.id === entryId && item.classPath === config.classPath
+        const index = items.findIndex(item => item.id === entryId && item.classPath === classPath
           && subjectKey(item.instrument) === subjectKey(instrument));
         const entry = index < 0 ? null : resolveEntry(studentId, items[index]);
         if (!entry) throw new LearningError(404, 'No se encuentra la entrada.');
@@ -98,7 +103,7 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction }
         const [studentId, profiles, instrument, collection, entryId] = path.slice(studentPrefix.length).split('/');
         if (!path.startsWith(studentPrefix) || !idPattern.test(studentId) || profiles !== 'learningProfiles'
           || instrument !== subjectKey(entry.instrument) || collection !== 'learningEntries' || entryId !== entry.id
-          || entry.classPath !== config.classPath) throw new LearningError(400, 'La asignación no corresponde a la clase piloto.');
+          || !pilotPaths.has(entry.classPath)) throw new LearningError(400, 'La asignación no corresponde a una clase piloto.');
         const { fileId, driveProof, ...stored } = entry;
         if (fileId && !driveProof) throw new LearningError(503, 'El recurso de Drive no ha sido comprobado.');
         append(`${studentPrefix}${studentId}`, {
@@ -106,8 +111,8 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction }
         });
       }
     }))),
-    async list(path, limit, cursor, archived) {
-      const sorted = (await entries(path)).filter(item => Boolean(item.archivedAt) === archived);
+    async list(path, limit, cursor, archived, classPath) {
+      const sorted = (await entries(path, classPath)).filter(item => Boolean(item.archivedAt) === archived);
       const cursorIndex = cursor ? sorted.findIndex(item => item.id === cursor) : -1;
       if (cursor && cursorIndex < 0) throw new LearningError(400, 'Página no válida.');
       const start = cursorIndex + 1;
@@ -118,7 +123,13 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction }
       const student = await read(`${studentPrefix}${studentId}`);
       const ids = new Set((student?.classes || []).map(item => String(item?.id || item?.classId || item || '')));
       const paths = new Set([config.classPath]);
-      if ([...ids].some(id => id !== config.classPath.split('/').pop())) {
+      const pilotIds = new Set();
+      for (const path of pilotPaths) {
+        const id = path.split('/').pop();
+        pilotIds.add(id);
+        if (ids.has(id)) paths.add(path);
+      }
+      if ([...ids].some(id => !pilotIds.has(id))) {
         const catalog = await read(`${app}/roleData/studentClassCatalog`);
         for (const item of catalog?.classes || []) {
           if (ids.has(String(item.id)) && classPattern.test(item.refPath)) paths.add(item.refPath);

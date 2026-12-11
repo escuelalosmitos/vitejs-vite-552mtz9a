@@ -15,7 +15,7 @@ import GymusikTeacher from './GymusikTeacher';
 import { retainGestionForAttendance, getMatchingAbsenceGestiones, getRelatedAbsenceTickets, getAbsenceAttendanceUpdate, findRecordedPresentAbsence } from './absenceAttendanceUtils.js';
 import { reconcileAttendedAbsence } from './absenceAttendanceReconciliation.js';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
-import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClassPath, learningPilotAssignmentsEnabled, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
+import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningPilotAssignmentsEnabled, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
 
 const INSTRUMENTOS = ["Guitarra", "Canto", "Teclado", "Batería", "Bajo", "Ukelele", "Armónica", "Sensibilización", "Violín"];
 const LEGACY_CENTER_NAMES = ["Tarragona", "Reus"];
@@ -4194,8 +4194,9 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
   const protectedResourcesEnabled = learningFollowupEnabled && !learningMigrationClassPath;
   const personalResourceClass = protectedResourcesEnabled && currentSession?.refPath && currentSession.subject
     && !isPunctualClass(currentSession);
-  const pilotResourceClass = learningFollowupEnabled && learningPilotAssignmentsEnabled && learningMigrationClassPath
-    && currentSession?.refPath === learningMigrationClassPath && !isPunctualClass(currentSession)
+  const isPilotClass = learningMigrationClasses.has(currentSession?.refPath);
+  const pilotResourceClass = learningFollowupEnabled && learningPilotAssignmentsEnabled && isPilotClass
+    && !isPunctualClass(currentSession)
     && user?.email?.toLowerCase() === ADMIN_EMAIL;
   const usePersonalResource = (personalResourceClass || pilotResourceClass) && !resourceForm.id && resourceForm.targetScope !== 'teachers';
 
@@ -4808,8 +4809,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
 
   const renderStudentCardActions = (student, mobile) => {
     const button = mobile ? 'p-2 rounded-lg' : 'p-3 rounded-xl';
-    const showFollowup = personalResourceClass || (learningFollowupEnabled && learningMigrationClassPath
-      && currentSession?.refPath === learningMigrationClassPath);
+    const showFollowup = personalResourceClass || (learningFollowupEnabled && isPilotClass);
     const formalSeat = showFollowup && isFixedClassStudent(student)
       && currentSession.formalTemplateStudents?.find(item => item.id === student.id);
     const canOpenFollowup = formalSeat && hasCurrentFollowupSeat(formalSeat, globalStudents.find(item => item.id === student.id) || {});
@@ -5083,7 +5083,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             <StudentLearningFollowup user={user} studentId={followupStudent.student.id}
               classPath={followupStudent.session.refPath} subject={followupStudent.session.subject}
               readOnly={Boolean(learningMigrationClassPath)}
-              allowArchive={learningPilotAssignmentsEnabled && followupStudent.session.refPath === learningMigrationClassPath
+              allowArchive={learningPilotAssignmentsEnabled && learningMigrationClasses.has(followupStudent.session.refPath)
                 && user?.email?.toLowerCase() === ADMIN_EMAIL}
               resources={(followupStudent.session.resources || []).filter(resource => (resource.protectedFileId || isGoogleDriveLink(resource.url))
                 && resource.targetScope !== 'teachers' && resource.visibleToStudents !== false

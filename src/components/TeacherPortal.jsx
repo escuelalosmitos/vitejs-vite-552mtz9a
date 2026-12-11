@@ -15,7 +15,7 @@ import GymusikTeacher from './GymusikTeacher';
 import { retainGestionForAttendance, getMatchingAbsenceGestiones, getRelatedAbsenceTickets, getAbsenceAttendanceUpdate, findRecordedPresentAbsence } from './absenceAttendanceUtils.js';
 import { reconcileAttendedAbsence } from './absenceAttendanceReconciliation.js';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
-import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningPilotAssignmentsEnabled, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
+import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningPilotAssignmentsEnabled, learningSchoolFollowup, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
 
 const INSTRUMENTOS = ["Guitarra", "Canto", "Teclado", "Batería", "Bajo", "Ukelele", "Armónica", "Sensibilización", "Violín"];
 const LEGACY_CENTER_NAMES = ["Tarragona", "Reus"];
@@ -4809,7 +4809,9 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
 
   const renderStudentCardActions = (student, mobile) => {
     const button = mobile ? 'p-2 rounded-lg' : 'p-3 rounded-xl';
-    const showFollowup = personalResourceClass || (learningFollowupEnabled && isPilotClass);
+    const showFollowup = personalResourceClass || (learningFollowupEnabled && (
+      isPilotClass || (learningSchoolFollowup && currentSession?.refPath && !isPunctualClass(currentSession))
+    ));
     const formalSeat = showFollowup && isFixedClassStudent(student)
       && currentSession.formalTemplateStudents?.find(item => item.id === student.id);
     const canOpenFollowup = formalSeat && hasCurrentFollowupSeat(formalSeat, globalStudents.find(item => item.id === student.id) || {});

@@ -1,7 +1,7 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 import { ExternalAccountClient, OAuth2Client } from 'google-auth-library';
 import { createLearningHandler, LearningError } from './learningFollowup.mjs';
-import { migrationStore, readClassMigration, readVerifiedDriveVersions } from './learningProductionMigration.mjs';
+import { migrationStore, readClassMigration, readSchoolImport, readVerifiedDriveVersions } from './learningProductionMigration.mjs';
 import { driveVerificationSettings, verifyDriveSharing } from './learningDriveVerification.mjs';
 import { learningPilotClassPaths } from '../src/components/learningPilotScope.js';
 
@@ -256,6 +256,8 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
 
   const folder = env.LEARNING_DRIVE_FOLDER;
   const verification = migration ? driveVerificationSettings(env) : null;
+  const schoolFollowup = Boolean(migration && env.VITE_LEARNING_SCHOOL_FOLLOWUP === 'true');
+  const schoolImport = schoolFollowup && verification ? readSchoolImport(env.LEARNING_SCHOOL_IMPORT) : null;
   const legacyImportConfig = migration && verification && readClassMigration(env.LEARNING_LEGACY_IMPORT);
   const legacyImport = legacyImportConfig && legacyImportConfig.classPath !== migration.classPath
     && learningPilotClassPaths(migration.classPath).has(legacyImportConfig.classPath) ? legacyImportConfig : undefined;
@@ -434,8 +436,10 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
         store: migrationStore(migration, readAsStudent, {
           sealKey: verification?.sealKey,
           legacyImport,
+          schoolFollowup,
+          schoolImport,
           inTransaction: migrationAssignments ? assignmentWriter({ documents, readDocument: readUserDocument, commit }) : undefined
-        }), drive, migrationClassPath: migration.classPath, migrationAssignments, verifyToken
+        }), drive, migrationClassPath: migration.classPath, migrationAssignments, schoolFollowup, verifyToken
       })(request);
     }
 

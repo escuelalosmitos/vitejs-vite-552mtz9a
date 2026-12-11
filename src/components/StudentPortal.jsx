@@ -25,7 +25,7 @@ import VacationClassCard from './VacationClassCard.jsx';
 import TeacherContactCard from './TeacherContactCard.jsx';
 import StudentInbox from './StudentInbox.jsx';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
-import { learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, openFollowupFile } from './learningFollowupClient.js';
+import { learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningSchoolFollowup, openFollowupFile } from './learningFollowupClient.js';
 import { getGymusikInstruments } from './gymusikUtils.js';
 import { getExpansionStartDate, getPublicExpansionClasses, compareClassWeekdayAndTime } from './classExpansionUtils.js';
 import { describeCancellation } from './schoolWorkflowUtils.js';
@@ -2023,7 +2023,8 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
           <div className={`mt-3 p-5 rounded-2xl border animate-in fade-in slide-in-from-top-1 duration-200 ${styles.panel || ''}`}>
             {!hasNotes && resources.length === 0 && !hasPersonalFollowup && <p className="text-sm">No tienes tareas ni recursos pendientes en esta clase.</p>}
             {hasPersonalFollowup && <div className={hasNotes || resources.length > 0 ? 'mb-5' : ''}>
-              <StudentLearningFollowup key={`${profile.id}:${clase.subject}`} user={user} studentId={profile.id} subject={clase.subject} />
+              <StudentLearningFollowup key={`${profile.id}:${clase.subject}`} user={user} studentId={profile.id}
+                enrollmentPath={learningSchoolFollowup ? getClassRefPath(clase) : undefined} subject={clase.subject} />
             </div>}
             {hasNotes && (
               <div>
@@ -6697,7 +6698,7 @@ END:VCALENDAR`;
                 const isTemporaryRelocationClassForMe = myStudentEntry?.isTemporaryRelocation === true || clase.isTemporaryRelocationClass === true;
                 const assignedClassPath = getClassRefPath(assignedClass);
                 const isPilotClass = learningMigrationClasses.has(assignedClassPath);
-                const migrated = Array.isArray(profile.learningClassMigration)
+                const migrated = !learningSchoolFollowup && Array.isArray(profile.learningClassMigration)
                   ? profile.learningClassMigration.filter(entry => learningMigrationClasses.has(entry.classPath) && entry.source !== 'preview') : [];
                 const hasMigratedInstrument = migrated.some(entry =>
                   String(entry.instrument || '').trim().toLowerCase() === String(clase.subject || '').trim().toLowerCase());
@@ -6707,7 +6708,7 @@ END:VCALENDAR`;
                 const hasVisibleClassNotes = Boolean(String(clase.notes || '').trim()) && !isRecoveryClassForMe;
                 const tasksPanelKey = getClassTasksPanelKey(clase, idx);
                 const isTasksPanelExpanded = expandedClassTasks[tasksPanelKey] === true;
-                const hasPersonalFollowup = learningFollowupEnabled && (!learningMigrationClassPath || isPilotClass || hasMigratedInstrument)
+                const hasPersonalFollowup = learningFollowupEnabled && (learningSchoolFollowup || !learningMigrationClassPath || isPilotClass || hasMigratedInstrument)
                   && clase.subject && fixedMyClasses.includes(assignedClass)
                   && isStudentEntryActiveOnDate(getStudentEntryInClass(assignedClass, profile.id) || {}, profile);
 

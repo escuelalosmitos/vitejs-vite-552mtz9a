@@ -8,17 +8,31 @@ const classPattern = /^artifacts\/default-app-id\/users\/[A-Za-z0-9_-]+\/recurri
 const studentPrefix = `${app}/students/`;
 const subjectKey = subject => Buffer.from(String(subject || '').trim().toLowerCase()).toString('base64url');
 
+function readFiles(items) {
+  if (!Array.isArray(items) || !items.length) return null;
+  const files = new Map();
+  for (const { id, fileId, mimeType } of items) {
+    if (typeof id !== 'string' || !idPattern.test(id) || typeof fileId !== 'string' || !idPattern.test(fileId)
+      || typeof mimeType !== 'string' || files.has(id)) return null;
+    files.set(id, { fileId, resourceType: mimeType });
+  }
+  return files;
+}
+
 export function readClassMigration(value) {
   try {
     const config = JSON.parse(value);
-    if (!classPattern.test(config?.classPath) || !Array.isArray(config.files) || !config.files.length) return null;
-    const files = new Map();
-    for (const { id, fileId, mimeType } of config.files) {
-      if (typeof id !== 'string' || !idPattern.test(id) || typeof fileId !== 'string' || !idPattern.test(fileId)
-        || typeof mimeType !== 'string' || files.has(id)) return null;
-      files.set(id, { fileId, resourceType: mimeType });
-    }
-    return { classPath: config.classPath, files };
+    if (!classPattern.test(config?.classPath)) return null;
+    const files = readFiles(config.files);
+    return files && { classPath: config.classPath, files };
+  } catch {
+    return null;
+  }
+}
+
+export function readSchoolImport(value) {
+  try {
+    return readFiles(JSON.parse(value));
   } catch {
     return null;
   }
@@ -38,9 +52,10 @@ export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
   }
 }
 
-export function migrationStore(config, fetchDocument, { sealKey, inTransaction, legacyImport } = {}) {
+export function migrationStore(config, fetchDocument, { sealKey, inTransaction, legacyImport, schoolFollowup, schoolImport } = {}) {
   const cache = new Map();
   const pilotPaths = learningPilotClassPaths(config.classPath);
+  const isLearningClass = path => pilotPaths.has(path) || (schoolFollowup && classPattern.test(path));
   const isMarker = path => {
     const parts = path.split('/personalResourceAssignments/');
     return parts.length === 2 && pilotPaths.has(parts[0]) && idPattern.test(parts[1]);
@@ -57,6 +72,10 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
       const imported = legacyImport.files.get(item.id);
       return imported ? { ...item, ...imported, audience: 'class' } : null;
     }
+    if (item.source === 'school-import') {
+      const imported = schoolImport?.get(item.copyRef);
+      return imported ? { ...item, ...imported, audience: 'class' } : null;
+    }
     if (!sealKey || item.source !== 'portal') return null;
     if (!item.sealedFile) return item.externalUrl ? { ...item, audience: 'class' } : null;
     const proof = unsealDriveFile(sealKey, studentId, item);
@@ -69,7 +88,7 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
     if (!idPattern.test(studentId) || profiles !== 'learningProfiles' || collection !== 'learningEntries') return [];
     const student = await read(`${studentPrefix}${studentId}`);
     const items = Array.isArray(student?.learningClassMigration) ? student.learningClassMigration : [];
-    return items.filter(item => pilotPaths.has(item.classPath) && (!classPath || item.classPath === classPath)
+    return items.filter(item => isLearningClass(item.classPath) && (!classPath || item.classPath === classPath)
       && subjectKey(item.instrument) === instrument)
       .map(item => resolveEntry(studentId, item)).filter(Boolean)
       .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
@@ -81,7 +100,7 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
         const index = path.lastIndexOf('/');
         return (await entries(path.slice(0, index), classPath)).find(item => item.id === path.slice(index + 1)) || null;
       }
-      if (path.startsWith(`${app}/access/`) || path.startsWith(`${app}/staffAccess/`) || pilotPaths.has(path)
+      if (path.startsWith(`${app}/access/`) || path.startsWith(`${app}/staffAccess/`) || isLearningClass(path)
         || (inTransaction && isMarker(path))
         || (path.startsWith(studentPrefix) && idPattern.test(path.slice(studentPrefix.length)))) return read(path);
       return null;

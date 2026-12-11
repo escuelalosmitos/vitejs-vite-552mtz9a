@@ -68,7 +68,7 @@ const fileSession = user => reply({ ok: true }, 200, {
 });
 
 export function createLearningHandler({ store, drive, verifyToken, pilotStudentId, pilotReadOnly = false, migrationClassPath,
-  migrationAssignments = false, date = dayInSpain, now = () => new Date() }) {
+  migrationAssignments = false, schoolFollowup = false, date = dayInSpain, now = () => new Date() }) {
   const migrationClasses = learningPilotClassPaths(migrationClassPath);
 
   async function identify(request, media) {
@@ -83,7 +83,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
     throw new LearningError(401, 'Vuelve a iniciar sesión.');
   }
 
-  async function authorize(user, studentId, classPath, subject) {
+  async function authorize(user, studentId, classPath, subject, enrollmentPath) {
     if (!validId(studentId)) throw invalid();
     const student = await store.get(`${app}/students/${studentId}`);
     if (!student) throw denied();
@@ -99,6 +99,12 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
     }
 
     await studentSession(user, studentId, student);
+    if (schoolFollowup && typeof enrollmentPath === 'string' && classPattern.test(enrollmentPath)) {
+      const enrollment = await store.get(enrollmentPath);
+      if (enrollment && normalize(enrollment.subject) === normalize(subject) && seatIsCurrent(enrollment, student, studentId, date())) {
+        return { staff: false, student, seats: [enrollment], subject };
+      }
+    }
     const classes = await store.classes(studentId);
     const seats = classes.filter(clase => classPattern.test(clase.path) && seatIsCurrent(clase, student, studentId, date()));
     return { staff: false, student, seats, subject };
@@ -278,7 +284,8 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       const pilotWrite = migrationAssignments && user.email === 'paco@escuelalosmitos.com' && inPilotClass
         && (params.action === 'assignResource' || params.action === 'archive');
       if ((pilotReadOnly || migrationClassPath) && !media && !sessionRequested && params.action !== 'list' && !pilotWrite) throw denied();
-      if (migrationClassPath && (params.source === 'class' || (params.classPath && !inPilotClass))) throw denied();
+      if (migrationClassPath && (params.source === 'class'
+        || (params.classPath && !inPilotClass && !(schoolFollowup && classPattern.test(params.classPath))))) throw denied();
       if (pilotStudentId) {
         if (!media && params.action === 'assignResource') {
           if (params.targetScope !== 'students' || !Array.isArray(params.targetStudentIds)
@@ -304,7 +311,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
           return reply({ entry: publicEntry(entry) });
         });
       }
-      const access = await authorize(user, studentId, classPath, subject);
+      const access = await authorize(user, studentId, classPath, subject, params.enrollmentPath);
       const instrument = String(access.subject || '').trim();
       if (!instrument || instrument.length > 100) throw invalid();
       const entries = entriesPath(studentId, instrument);

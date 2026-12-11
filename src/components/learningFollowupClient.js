@@ -3,6 +3,7 @@ import { learningPilotClassPaths } from './learningPilotScope.js';
 export const learningFollowupEnabled = import.meta.env.VITE_LEARNING_FOLLOWUP === 'true';
 export const learningMigrationClassPath = import.meta.env.VITE_LEARNING_MIGRATION_CLASS_PATH || '';
 export const learningMigrationClasses = learningPilotClassPaths(learningMigrationClassPath);
+export const learningSchoolFollowup = import.meta.env.VITE_LEARNING_SCHOOL_FOLLOWUP === 'true';
 export const learningPilotAssignmentsEnabled = import.meta.env.VITE_LEARNING_PILOT_ASSIGNMENTS === 'true';
 const endpoint = '/api/seguimiento';
 

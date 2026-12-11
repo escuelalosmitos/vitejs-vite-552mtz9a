@@ -7,6 +7,16 @@ const idPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const classPattern = /^artifacts\/default-app-id\/users\/[A-Za-z0-9_-]+\/recurringClasses\/[A-Za-z0-9_-]+$/;
 const studentPrefix = `${app}/students/`;
 const subjectKey = subject => Buffer.from(String(subject || '').trim().toLowerCase()).toString('base64url');
+function classScope(path) {
+  const [, , , owner, , classId] = path.split('/');
+  return `${owner}~${classId}`;
+}
+const taskCollection = studentId => `${studentPrefix}${studentId}/learningTasks`;
+const scopedClass = scope => {
+  const [owner, classId, extra] = scope.split('~');
+  return extra === undefined && idPattern.test(owner) && idPattern.test(classId || '')
+    ? `${app}/users/${owner}/recurringClasses/${classId}` : '';
+};
 
 function readFiles(items) {
   if (!Array.isArray(items) || !items.length) return null;
@@ -52,13 +62,16 @@ export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
   }
 }
 
-export function migrationStore(config, fetchDocument, { sealKey, inTransaction, legacyImport, schoolFollowup, schoolImport } = {}) {
+export function migrationStore(config, fetchDocument, {
+  sealKey, inTransaction, legacyImport, schoolFollowup, schoolImport, queryTasks, schoolAssignments
+} = {}) {
   const cache = new Map();
   const pilotPaths = learningPilotClassPaths(config.classPath);
   const isLearningClass = path => pilotPaths.has(path) || (schoolFollowup && classPattern.test(path));
   const isMarker = path => {
     const parts = path.split('/personalResourceAssignments/');
-    return parts.length === 2 && pilotPaths.has(parts[0]) && idPattern.test(parts[1]);
+    return parts.length === 2 && (schoolAssignments ? classPattern.test(parts[0]) : pilotPaths.has(parts[0]))
+      && idPattern.test(parts[1]);
   };
   function read(path) {
     if (!cache.has(path)) cache.set(path, fetchDocument(path));
@@ -82,40 +95,104 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
     return proof ? { ...item, fileId: proof.fileId, driveProof: proof, audience: 'class' } : null;
   }
 
-  async function entries(path, classPath) {
+  function parseEntriesPath(path) {
     if (!path.startsWith(studentPrefix)) return [];
-    const [studentId, profiles, instrument, collection] = path.slice(studentPrefix.length).split('/');
-    if (!idPattern.test(studentId) || profiles !== 'learningProfiles' || collection !== 'learningEntries') return [];
-    const student = await read(`${studentPrefix}${studentId}`);
+    const [studentId, profiles, instrument, collection, extra] = path.slice(studentPrefix.length).split('/');
+    return idPattern.test(studentId) && profiles === 'learningProfiles' && collection === 'learningEntries' && !extra
+      ? [studentId, instrument] : [];
+  }
+
+  function legacyEntries(studentId, student, instrument, classPath) {
     const items = Array.isArray(student?.learningClassMigration) ? student.learningClassMigration : [];
     return items.filter(item => isLearningClass(item.classPath) && (!classPath || item.classPath === classPath)
       && subjectKey(item.instrument) === instrument)
-      .map(item => resolveEntry(studentId, item)).filter(Boolean)
-      .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
+      .map(item => resolveEntry(studentId, item)).filter(Boolean);
+  }
+
+  function resolveTask(studentId, task, instrument, classPath) {
+    if (task?.kind !== 'task' || typeof task.scope !== 'string' || typeof task.id !== 'string'
+      || subjectKey(task.instrument) !== instrument || !Number.isFinite(Date.parse(task.createdAt))) return null;
+    const origin = scopedClass(task.scope);
+    if (!origin || (classPath && classPath !== origin) || !idPattern.test(task.id)) return null;
+    const id = `${task.scope}~${task.id}`;
+    const entry = { ...task, id, classPath: origin, audience: 'class' };
+    if (task.sealedFile) {
+      const proof = sealKey && unsealDriveFile(sealKey, studentId, entry);
+      return proof ? { ...entry, fileId: proof.fileId, resourceType: proof.mimeType, driveProof: proof } : null;
+    }
+    if (task.externalUrl) {
+      try {
+        const url = new URL(task.externalUrl);
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password
+          || /^(?:drive|docs|drive\.usercontent)\.google\.com\.?$/i.test(url.hostname)) return null;
+      } catch {
+        return null;
+      }
+    }
+    return { ...entry, resourceType: '' };
+  }
+
+  async function entries(path, classPath) {
+    const [studentId, instrument] = parseEntriesPath(path);
+    if (!studentId) return [];
+    const student = await read(`${studentPrefix}${studentId}`);
+    const legacy = legacyEntries(studentId, student, instrument, classPath);
+    if (!queryTasks) return legacy;
+    const tasks = await queryTasks(studentId, classPath ? 'scope' : 'subjectKey', classPath ? classScope(classPath) : instrument);
+    const statuses = new Map(tasks.filter(item => item.kind === 'archive')
+      .map(item => [`${item.scope}~${item.id}`, item.archivedAt]));
+    return [
+      ...legacy.map(item => {
+        const key = `${classScope(item.classPath)}~${item.id}`;
+        return statuses.has(key) ? { ...item, archivedAt: statuses.get(key) } : item;
+      }),
+      ...tasks.map(task => resolveTask(studentId, task, instrument, classPath)).filter(Boolean)
+    ];
   }
 
   return {
     async get(path, classPath) {
       if (path.includes('/learningEntries/')) {
         const index = path.lastIndexOf('/');
-        return (await entries(path.slice(0, index), classPath)).find(item => item.id === path.slice(index + 1)) || null;
+        const [studentId, instrument] = parseEntriesPath(path.slice(0, index));
+        if (!studentId) return null;
+        const id = path.slice(index + 1);
+        if (id.includes('~')) {
+          if (!queryTasks || (classPath && !id.startsWith(`${classScope(classPath)}~`))) return null;
+          const task = resolveTask(studentId, await read(`${taskCollection(studentId)}/${id}`), instrument, classPath);
+          return task?.id === id ? task : null;
+        }
+        return legacyEntries(studentId, await read(`${studentPrefix}${studentId}`), instrument, classPath)
+          .find(item => item.id === id) || null;
       }
       if (path.startsWith(`${app}/access/`) || path.startsWith(`${app}/staffAccess/`) || isLearningClass(path)
         || (inTransaction && isMarker(path))
         || (path.startsWith(studentPrefix) && idPattern.test(path.slice(studentPrefix.length)))) return read(path);
       return null;
     },
-    transaction: inTransaction && (operation => inTransaction((get, append, create, setArchiveDate) => operation({
+    transaction: inTransaction && (operation => inTransaction((get, append, create, setArchiveDate, update) => operation({
       get,
-      setArchived(studentId, student, instrument, entryId, requestedDate, classPath) {
+      async setArchived(studentId, student, instrument, entryId, requestedDate, classPath) {
         const items = Array.isArray(student.learningClassMigration) ? student.learningClassMigration : [];
+        const scope = classScope(classPath);
+        const personal = entryId.includes('~');
+        if (personal && (!schoolAssignments || !entryId.startsWith(`${scope}~`))) {
+          throw new LearningError(404, 'No se encuentra la entrada.');
+        }
         const index = items.findIndex(item => item.id === entryId && item.classPath === classPath
           && subjectKey(item.instrument) === subjectKey(instrument));
-        const entry = index < 0 ? null : resolveEntry(studentId, items[index]);
+        const taskPath = `${taskCollection(studentId)}/${personal ? entryId : `${scope}~${entryId}`}`;
+        const task = schoolAssignments ? await get(taskPath) : null;
+        const entry = personal ? resolveTask(studentId, task, subjectKey(instrument), classPath)
+          : index < 0 ? null : resolveEntry(studentId, items[index]);
         if (!entry) throw new LearningError(404, 'No se encuentra la entrada.');
-        const currentDate = entry.archivedAt || '';
+        const currentDate = task?.archivedAt ?? (entry.archivedAt || '');
         const archivedAt = requestedDate ? currentDate || requestedDate : '';
-        if (currentDate !== archivedAt) setArchiveDate(`${studentPrefix}${studentId}`, index, archivedAt);
+        if (currentDate !== archivedAt) {
+          if (!schoolAssignments) setArchiveDate(`${studentPrefix}${studentId}`, index, archivedAt);
+          else if (task) update(taskPath, { archivedAt });
+          else create(taskPath, { id: entryId, kind: 'archive', scope, subjectKey: subjectKey(instrument), archivedAt });
+        }
         return { ...entry, archivedAt };
       },
       create(path, entry) {
@@ -126,16 +203,29 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
         const [studentId, profiles, instrument, collection, entryId] = path.slice(studentPrefix.length).split('/');
         if (!path.startsWith(studentPrefix) || !idPattern.test(studentId) || profiles !== 'learningProfiles'
           || instrument !== subjectKey(entry.instrument) || collection !== 'learningEntries' || entryId !== entry.id
-          || !pilotPaths.has(entry.classPath)) throw new LearningError(400, 'La asignación no corresponde a una clase piloto.');
+          || !(schoolAssignments ? classPattern.test(entry.classPath) : pilotPaths.has(entry.classPath))) {
+          throw new LearningError(400, 'La asignación no corresponde a una clase habilitada.');
+        }
         const { fileId, driveProof, ...stored } = entry;
         if (fileId && !driveProof) throw new LearningError(503, 'El recurso de Drive no ha sido comprobado.');
+        if (schoolAssignments) {
+          const scope = classScope(entry.classPath);
+          const id = `${scope}~${entry.id}`;
+          const { classPath, audience, ...task } = stored;
+          create(`${taskCollection(studentId)}/${id}`, {
+            ...task, scope, kind: 'task', subjectKey: instrument,
+            sealedFile: driveProof ? sealDriveFile(sealKey, studentId, { ...entry, id }, driveProof) : ''
+          });
+          return;
+        }
         append(`${studentPrefix}${studentId}`, {
           ...stored, source: 'portal', sealedFile: driveProof ? sealDriveFile(sealKey, studentId, entry, driveProof) : ''
         });
       }
     }))),
     async list(path, limit, cursor, archived, classPath) {
-      const sorted = (await entries(path, classPath)).filter(item => Boolean(item.archivedAt) === archived);
+      const sorted = (await entries(path, classPath)).filter(item => Boolean(item.archivedAt) === archived)
+        .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
       const cursorIndex = cursor ? sorted.findIndex(item => item.id === cursor) : -1;
       if (cursor && cursorIndex < 0) throw new LearningError(400, 'Página no válida.');
       const start = cursorIndex + 1;

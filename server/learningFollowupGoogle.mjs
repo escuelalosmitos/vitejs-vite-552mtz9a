@@ -59,6 +59,15 @@ export function assignmentWriter({ documents, readDocument, commit }) {
         modified.add(path);
         writes.push({ update: { name: `${documents}/${path}`, ...serialize(entry) }, currentDocument: { exists: false } });
       };
+      const update = (path, fields) => {
+        const currentDocument = versions.get(path);
+        if (!currentDocument?.updateTime) throw new Error('Firestore update requires a previously read task');
+        modified.add(path);
+        writes.push({
+          update: { name: `${documents}/${path}`, ...serialize(fields) },
+          updateMask: { fieldPaths: Object.keys(fields) }, currentDocument
+        });
+      };
 
       const setArchiveDate = (path, index, archivedAt) => {
         const currentDocument = versions.get(path);
@@ -74,7 +83,7 @@ export function assignmentWriter({ documents, readDocument, commit }) {
         });
       };
 
-      const result = await operation(get, append, create, setArchiveDate);
+      const result = await operation(get, append, create, setArchiveDate, update);
       if (!writes.length) return result;
       // Like the web SDK, verify the versions of documents that were read but not modified.
       for (const [path, currentDocument] of versions) {
@@ -423,6 +432,20 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     }
     if (migration) {
       const migrationAssignments = Boolean(verification && env.VITE_LEARNING_PILOT_ASSIGNMENTS === 'true');
+      const schoolAssignments = Boolean(schoolFollowup && migrationAssignments);
+      async function queryTasks(studentId, field, value) {
+        const response = await userFetch(`${documentUrl(`${appPath}/students/${studentId}`)}:runQuery`, {
+          method: 'POST',
+          body: JSON.stringify({ structuredQuery: {
+            from: [{ collectionId: 'learningTasks' }], where: eq(field, value)
+          } })
+        });
+        if (!response.ok) throw Object.assign(new Error('Firestore task query failed'), {
+          code: response.status, phase: 'firestore-task-query'
+        });
+        return (await response.json()).filter(row => row.document).map(row => inflate(row.document));
+      }
+
       async function commit(body) {
         const response = await userFetch(`${database}:commit`, { method: 'POST', body: JSON.stringify(body) });
         if (!response.ok) {
@@ -438,8 +461,10 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
           legacyImport,
           schoolFollowup,
           schoolImport,
+          schoolAssignments,
+          queryTasks: schoolFollowup ? queryTasks : undefined,
           inTransaction: migrationAssignments ? assignmentWriter({ documents, readDocument: readUserDocument, commit }) : undefined
-        }), drive, migrationClassPath: migration.classPath, migrationAssignments, schoolFollowup, verifyToken
+        }), drive, migrationClassPath: migration.classPath, migrationAssignments, schoolFollowup, schoolAssignments, verifyToken
       })(request);
     }
 

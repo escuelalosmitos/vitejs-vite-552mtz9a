@@ -4,6 +4,8 @@ import { learningPilotClassPaths } from '../src/components/learningPilotScope.js
 
 const app = 'artifacts/default-app-id';
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const validEntryId = value => typeof value === 'string' && (validId(value)
+  || /^[A-Za-z0-9_-]{1,128}~[A-Za-z0-9_-]{1,128}~[A-Za-z0-9_-]{1,128}$/.test(value));
 const classPattern = /^artifacts\/default-app-id\/users\/[A-Za-z0-9_-]+\/recurringClasses\/[A-Za-z0-9_-]+$/;
 const normalize = value => String(value ?? '').trim().toLowerCase();
 const subjectKey = subject => Buffer.from(normalize(subject)).toString('base64url');
@@ -68,7 +70,7 @@ const fileSession = user => reply({ ok: true }, 200, {
 });
 
 export function createLearningHandler({ store, drive, verifyToken, pilotStudentId, pilotReadOnly = false, migrationClassPath,
-  migrationAssignments = false, schoolFollowup = false, date = dayInSpain, now = () => new Date() }) {
+  migrationAssignments = false, schoolFollowup = false, schoolAssignments = false, date = dayInSpain, now = () => new Date() }) {
   const migrationClasses = learningPilotClassPaths(migrationClassPath);
 
   async function identify(request, media) {
@@ -139,22 +141,24 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       || !['class', 'students'].includes(targetScope) || !Array.isArray(targetStudentIds)
       || targetStudentIds.length > 499 || !targetStudentIds.every(validId)
       || targeted !== (targetStudentIds.length > 0) || !title || title.length > 120
-      || notes.length > 3000 || !rawUrl || rawUrl.length > 2048) throw invalid();
+      || notes.length > 3000 || (!rawUrl && !schoolAssignments) || rawUrl.length > 2048) throw invalid();
     if (mentionsDrive(`${title} ${notes}`)) {
       throw new LearningError(400, 'Pega el enlace de Drive en el campo Enlace.');
     }
 
     let url;
-    try { url = new URL(rawUrl); } catch { throw invalid(); }
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw invalid();
-    const isDrive = mentionsDrive(`${url.hostname.replace(/\.$/, '')}/`);
+    if (rawUrl) {
+      try { url = new URL(rawUrl); } catch { throw invalid(); }
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw invalid();
+    }
+    const isDrive = url && mentionsDrive(`${url.hostname.replace(/\.$/, '')}/`);
     const fileId = isDrive ? readDriveId(url.href) : '';
     if (isDrive && !fileId) throw new LearningError(400, 'Indica el enlace de un archivo restringido de Google Drive.');
 
     const selected = [...new Set(targetStudentIds)].sort();
     const markerPath = `${classPath}/personalResourceAssignments/${requestId}`;
     const fingerprint = createHash('sha256')
-      .update(JSON.stringify([user.uid, title, notes, url.href, type, targetScope, selected]))
+      .update(JSON.stringify([user.uid, title, notes, url?.href || '', type, targetScope, selected]))
       .digest('hex');
     const repeat = saved => {
       if (saved.fingerprint !== fingerprint) {
@@ -192,7 +196,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       const entry = {
         id: requestId, title, notes, type, instrument, author: staff.teacherName || clase.teacher || 'Profesorado',
         authorUid: user.uid, classPath, createdAt: now().toISOString(), archivedAt: '',
-        fileId, resourceType: file?.mimeType || '', externalUrl: fileId ? '' : url.href, audience: 'class',
+        fileId, resourceType: file?.mimeType || '', externalUrl: fileId ? '' : url?.href || '', audience: 'class',
         ...(file?.proof && { driveProof: file.proof })
       };
       transaction.create(markerPath, { fingerprint, count: String(recipients.length) });
@@ -281,9 +285,9 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       if (sessionRequested && !migrationClassPath) throw denied();
 
       const inPilotClass = migrationClasses.has(params.classPath);
-      const pilotWrite = migrationAssignments && user.email === 'paco@escuelalosmitos.com' && inPilotClass
-        && (params.action === 'assignResource' || params.action === 'archive');
-      if ((pilotReadOnly || migrationClassPath) && !media && !sessionRequested && params.action !== 'list' && !pilotWrite) throw denied();
+      const migrationWrite = (params.action === 'assignResource' || params.action === 'archive')
+        && (schoolAssignments || (migrationAssignments && user.email === 'paco@escuelalosmitos.com' && inPilotClass));
+      if ((pilotReadOnly || migrationClassPath) && !media && !sessionRequested && params.action !== 'list' && !migrationWrite) throw denied();
       if (migrationClassPath && (params.source === 'class'
         || (params.classPath && !inPilotClass && !(schoolFollowup && classPattern.test(params.classPath))))) throw denied();
       if (pilotStudentId) {
@@ -300,14 +304,16 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       }
       if (!media && params.action === 'assignResource') return await assignResource(user, params);
       const { studentId, classPath, subject, entryId, action } = params;
-      if (!media && pilotWrite && action === 'archive') {
-        if (!validId(studentId) || !validId(entryId) || typeof params.archived !== 'boolean') throw invalid();
+      if (!media && migrationWrite && action === 'archive') {
+        if (!validId(studentId) || !validEntryId(entryId) || !classPattern.test(classPath || '') || typeof params.archived !== 'boolean') throw invalid();
+        await classTeacher(user, await store.get(classPath));
         return await store.transaction(async transaction => {
           const [student, clase] = await Promise.all([transaction.get(studentPath(studentId)), transaction.get(classPath)]);
+          await classTeacher(user, clase, transaction);
           if (!student || !clase?.subject || ['baja', 'impago'].includes(normalize(student.globalStatus))
             || !seatIsCurrent(clase, student, studentId, date())) throw denied();
           const archivedAt = params.archived ? now().toISOString() : '';
-          const entry = transaction.setArchived(studentId, student, clase.subject, entryId, archivedAt, classPath);
+          const entry = await transaction.setArchived(studentId, student, clase.subject, entryId, archivedAt, classPath);
           return reply({ entry: publicEntry(entry) });
         });
       }
@@ -317,7 +323,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       const entries = entriesPath(studentId, instrument);
 
       if (media || sessionRequested) {
-        if (!validId(entryId)) throw invalid();
+        if (!validEntryId(entryId)) throw invalid();
         const entry = await store.get(`${entries}/${entryId}`, classPath);
         if (!entry) throw denied();
         if (!access.staff && !(entry.audience === 'mitoverso'

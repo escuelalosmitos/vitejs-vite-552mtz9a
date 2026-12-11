@@ -4195,10 +4195,11 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
   const personalResourceClass = protectedResourcesEnabled && currentSession?.refPath && currentSession.subject
     && !isPunctualClass(currentSession);
   const isPilotClass = learningMigrationClasses.has(currentSession?.refPath);
-  const pilotResourceClass = learningFollowupEnabled && learningPilotAssignmentsEnabled && isPilotClass
-    && !isPunctualClass(currentSession)
-    && user?.email?.toLowerCase() === ADMIN_EMAIL;
-  const usePersonalResource = (personalResourceClass || pilotResourceClass) && !resourceForm.id && resourceForm.targetScope !== 'teachers';
+  const canWriteFollowup = session => learningFollowupEnabled && learningPilotAssignmentsEnabled
+    && Boolean(session?.refPath && session.subject) && !isPunctualClass(session)
+    && (learningSchoolFollowup || (learningMigrationClasses.has(session.refPath) && user?.email?.toLowerCase() === ADMIN_EMAIL));
+  const migrationResourceClass = canWriteFollowup(currentSession);
+  const usePersonalResource = (personalResourceClass || migrationResourceClass) && !resourceForm.id && resourceForm.targetScope !== 'teachers';
 
   const hasCurrentFollowupSeat = (student, studentInfo) => (
     isFixedClassStudent(student) && !['baja', 'impago'].includes(studentInfo.globalStatus)
@@ -4289,7 +4290,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
       showNotification({ type: 'error', text: 'Escribe un título para el recurso.' });
       return;
     }
-    if (!safeUrl && (url || !previousResource.protectedFileId)) {
+    if (!safeUrl && (url || (!previousResource.protectedFileId && !(usePersonalResource && learningSchoolFollowup)))) {
       showNotification({ type: 'error', text: 'Pega un enlace válido que empiece por http:// o https://.' });
       return;
     }
@@ -4303,7 +4304,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
       try {
         const { count } = await requestFollowup(user, {
           action: 'assignResource', classPath: currentSession.refPath, requestId: resourceForm.requestId,
-          title, notes: resourceForm.notes.trim(), url: safeUrl, type: resourceForm.type,
+          title, notes: resourceForm.notes.trim(), url: safeUrl || '', type: resourceForm.type,
           targetScope: resourceForm.targetScope, targetStudentIds: resourceForm.targetStudentIds
         });
         resetResourceForm();
@@ -4411,7 +4412,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
               <LinkIcon className="w-4 h-4 text-black" /> Recursos de la clase
             </h3>
             <p className="text-[11px] font-bold text-zinc-400 uppercase tracking-widest mt-1">
-              {personalResourceClass ? 'Asigna recursos al seguimiento de tus alumnos.' : 'Enlaces de Drive, PDFs, vídeos o audios asociados a esta clase.'}
+              {personalResourceClass || migrationResourceClass ? 'Envía nuevos recursos al seguimiento de tus alumnos.' : 'Enlaces de Drive, PDFs, vídeos o audios asociados a esta clase.'}
             </p>
           </div>
           <button
@@ -4426,7 +4427,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
         {resources.length === 0 ? (
           <div className="p-5 rounded-2xl border-2 border-dashed border-zinc-200 bg-zinc-50 text-center">
             <p className="text-xs font-black text-zinc-400 uppercase tracking-widest">Esta clase aún no tiene recursos añadidos.</p>
-            {!personalResourceClass && <p className="text-[11px] font-medium text-zinc-400 mt-1">Puedes enlazar carpetas o archivos de Google Drive sin subir nada a la plataforma.</p>}
+            {!personalResourceClass && !migrationResourceClass && <p className="text-[11px] font-medium text-zinc-400 mt-1">Puedes enlazar carpetas o archivos de Google Drive sin subir nada a la plataforma.</p>}
           </div>
         ) : (
           <div className="space-y-3">
@@ -4496,18 +4497,20 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             </div>
 
             <div>
-              <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Enlace</label>
+              <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">
+                {usePersonalResource && learningSchoolFollowup ? 'Enlace (opcional)' : 'Enlace'}
+              </label>
               <input value={resourceForm.url} onChange={e => setResourceForm({ ...resourceForm, url: e.target.value })} placeholder="https://drive.google.com/..." className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black" />
-              {pilotResourceClass && usePersonalResource && (
-                <p className="mt-2 text-xs text-zinc-600">Pega el enlace de Drive de un archivo restringido de Recursos. Al guardar se comprobará el acceso y se añadirá a Mi seguimiento de los alumnos seleccionados.</p>
+              {migrationResourceClass && usePersonalResource && (
+                <p className="mt-2 text-xs text-zinc-600">Para archivos de Drive, pega el enlace al archivo restringido de Recursos. El portal comprobará el acceso antes de añadirlo.</p>
               )}
             </div>
 
             <div>
               <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Destinatario</label>
               <select value={resourceForm.targetScope} onChange={e => setResourceForm({ ...resourceForm, targetScope: e.target.value, targetStudentIds: e.target.value === 'students' ? resourceForm.targetStudentIds : [] })} className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black">
-                <option value="class">Toda la clase · visible para alumnos</option>
-                <option value="students">Alumnos concretos · visible solo para ellos</option>
+                <option value="class">{usePersonalResource ? 'Toda la clase · Mi seguimiento' : 'Toda la clase · visible para alumnos'}</option>
+                <option value="students">{usePersonalResource ? 'Alumnos concretos · Mi seguimiento' : 'Alumnos concretos · visible solo para ellos'}</option>
                 <option value="teachers">Solo profesores · no visible para alumnos</option>
               </select>
             </div>
@@ -5085,8 +5088,8 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             <StudentLearningFollowup user={user} studentId={followupStudent.student.id}
               classPath={followupStudent.session.refPath} subject={followupStudent.session.subject}
               readOnly={Boolean(learningMigrationClassPath)}
-              allowArchive={learningPilotAssignmentsEnabled && learningMigrationClasses.has(followupStudent.session.refPath)
-                && user?.email?.toLowerCase() === ADMIN_EMAIL}
+              allowArchive={canWriteFollowup(followupStudent.session)}
+              allowAdd={learningSchoolFollowup && canWriteFollowup(followupStudent.session)}
               resources={(followupStudent.session.resources || []).filter(resource => (resource.protectedFileId || isGoogleDriveLink(resource.url))
                 && resource.targetScope !== 'teachers' && resource.visibleToStudents !== false
                 && (resource.targetScope !== 'students' || resource.targetStudentIds?.includes(followupStudent.student.id)))} />

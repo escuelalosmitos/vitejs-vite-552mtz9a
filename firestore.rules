@@ -109,6 +109,50 @@ service cloud.firestore {
         || teacherInAuthorizedClassEmails(appId, data);
     }
 
+    function learningClassPath(appId, owner, classId) {
+      return /databases/$(database)/documents/artifacts/$(appId)/users/$(owner)/recurringClasses/$(classId);
+    }
+
+    function teacherManagesLearningClass(appId, owner, classId) {
+      let clase = get(learningClassPath(appId, owner, classId)).data;
+      return isTeacher(appId) && clase != null && clase.get('isRecurring', true) != false
+        && clase.get('date', '') in ['', null] && teacherCanReadClass(appId, owner, clase);
+    }
+
+    function teacherManagesLearningStudent(appId, studentId, scope) {
+      let parts = scope.split('~');
+      return parts.size() == 2
+        && teacherManagesLearningClass(appId, parts[0], parts[1])
+        && studentId in get(learningClassPath(appId, parts[0], parts[1])).data.get('studentIds', []);
+    }
+
+    function validLearningTask(data, taskId) {
+      let common = ['scope', 'id', 'kind', 'subjectKey', 'archivedAt'];
+      let details = ['title', 'notes', 'type', 'instrument', 'author', 'authorUid',
+        'createdAt', 'resourceType', 'externalUrl', 'sealedFile'];
+      return data.keys().hasAll(common)
+        && data.scope is string && data.scope.matches('^[A-Za-z0-9_-]{1,128}~[A-Za-z0-9_-]{1,128}$')
+        && data.id is string && data.id.matches('^[A-Za-z0-9_-]{1,128}$')
+        && taskId == data.scope + '~' + data.id
+        && data.subjectKey is string && data.subjectKey.matches('^[A-Za-z0-9_-]{1,600}$')
+        && data.archivedAt is string && (data.archivedAt == '' || data.archivedAt.matches('^[0-9TZ:.-]{24}$'))
+        && ((data.kind == 'archive' && data.keys().hasOnly(common)) || (
+          data.kind == 'task' && data.keys().hasAll(details) && data.keys().hasOnly(common.concat(details))
+          && data.title is string && data.title.size() > 0 && data.title.size() <= 120
+          && data.notes is string && data.notes.size() <= 3000
+          && data.type in ['pdf', 'drive_folder', 'video', 'audio', 'document', 'link', 'other']
+          && data.instrument is string && data.instrument.size() > 0 && data.instrument.size() <= 100
+          && data.author is string && data.author.size() <= 150
+          && data.authorUid is string && data.authorUid.size() <= 128
+          && data.createdAt is string && data.createdAt.matches('^[0-9TZ:.-]{24}$')
+          && data.resourceType is string && data.resourceType.size() <= 100
+          && data.externalUrl is string && data.externalUrl.size() <= 2048
+          && (data.externalUrl == '' || data.externalUrl.matches('^https?://.+'))
+          && data.sealedFile is string && data.sealedFile.size() <= 2048
+          && (data.sealedFile == '' || data.externalUrl == '')
+        ));
+    }
+
     function teacherInvalidatesAttendedTicket(appId, userId) {
       let data = request.resource.data;
       let attendance = getAfter(/databases/$(database)/documents/artifacts/$(appId)/users/$(userId)/records/$(data.attendanceRecordId)).data;
@@ -527,6 +571,24 @@ service cloud.firestore {
           && receiptId.matches('^(tablon|aviso)-[^/]{1,180}$')
           && request.resource.data.keys().hasOnly(['readAt'])
           && request.resource.data.readAt == request.time;
+      }
+
+      // learningTasks contiene datos de la tarea o el estado de una entrada
+      // histórica. La referencia de Drive se cifra fuera de Firestore.
+      match /learningTasks/{taskId} {
+        function ownsTaskClass() {
+          let parts = taskId.split('~');
+          return parts.size() == 3 && teacherManagesLearningStudent(appId, studentId, parts[0] + '~' + parts[1]);
+        }
+
+        allow get: if ownsStudentRecord(appId, studentId) || ownsTaskClass();
+        allow list: if ownsStudentRecord(appId, studentId)
+          || (resource.data.scope is string && teacherManagesLearningStudent(appId, studentId, resource.data.scope));
+        allow create: if ownsTaskClass() && validLearningTask(request.resource.data, taskId)
+          && (request.resource.data.kind == 'archive' || (request.resource.data.authorUid == request.auth.uid
+            && request.resource.data.archivedAt == ''));
+        allow update: if ownsTaskClass() && validLearningTask(request.resource.data, taskId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archivedAt']);
       }
     }
 
@@ -1342,6 +1404,15 @@ service cloud.firestore {
           && ownStudentId(appId) in resource.data.studentIds
           && studentNotifiesOwnAbsence(appId)
         );
+
+        match /personalResourceAssignments/{requestId} {
+          allow get: if teacherManagesLearningClass(appId, userId, classId);
+          allow create: if teacherManagesLearningClass(appId, userId, classId)
+            && requestId.matches('^[A-Za-z0-9_-]{1,128}$')
+            && request.resource.data.keys().hasOnly(['fingerprint', 'count'])
+            && request.resource.data.fingerprint is string && request.resource.data.fingerprint.matches('^[0-9a-f]{64}$')
+            && request.resource.data.count is string && request.resource.data.count.matches('^[1-9][0-9]{0,2}$');
+        }
       }
 
       match /tickets/{ticketId} {

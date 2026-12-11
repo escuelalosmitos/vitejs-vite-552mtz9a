@@ -30,6 +30,8 @@ import {
   updateDoc,
   where
 } from 'firebase/firestore';
+import { createMockUserToken } from '@firebase/util';
+import { assignmentWriter } from '../server/learningFollowupGoogle.mjs';
 
 const PROJECT_ID = 'demo-escuela-seguridad';
 const APP_ID = 'default-app-id';
@@ -439,6 +441,76 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
   try {
     await testEnv.clearFirestore();
     await seed(testEnv);
+
+    await t.test('seguimiento docente aislado por clase canónica y alumno, con guardado REST atómico', async () => {
+      const teacher = authenticated(testEnv, TEACHER);
+      const otherTeacher = authenticated(testEnv, OTHER_TEACHER);
+      const owner = authenticated(testEnv, STUDENT);
+      const otherStudent = authenticated(testEnv, OTHER_STUDENT);
+      const scope = `${TEACHER.uid}~class-own`;
+      const classPath = `${ROOT}/users/${TEACHER.uid}/recurringClasses/class-own`;
+      const studentPath = `${ROOT}/students/${STUDENT.id}`;
+      const marker = `${classPath}/personalResourceAssignments/hoja`;
+      const key = `${scope}~hoja`;
+      const tasks = `${studentPath}/learningTasks`;
+      const task = `${tasks}/${key}`;
+      const archivedAt = '2026-12-11T12:00:00.000Z';
+      const entry = {
+        kind: 'task', scope, id: 'hoja', subjectKey: 'Z3VpdGFycmE', archivedAt: '',
+        title: 'Hoja', notes: 'Practicar el lunes', type: 'pdf', instrument: 'Guitarra',
+        author: 'Norman', authorUid: TEACHER.uid, createdAt: archivedAt,
+        resourceType: '', externalUrl: '', sealedFile: ''
+      };
+      const documents = `projects/${PROJECT_ID}/databases/(default)/documents`;
+      const database = `http://${emulatorAddress}/v1/${documents}`;
+      const token = createMockUserToken({ sub: TEACHER.uid, email: TEACHER.email, email_verified: true }, PROJECT_ID);
+      const rest = (suffix, options = {}) => fetch(`${database}${suffix}`, {
+        ...options,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+      });
+      const write = assignmentWriter({
+        documents,
+        async readDocument(path) {
+          const response = await rest(`/${path}`);
+          if (response.status === 404) return null;
+          assert.ok(response.ok, await response.clone().text());
+          return response.json();
+        },
+        async commit(body) {
+          const response = await rest(':commit', { method: 'POST', body: JSON.stringify(body) });
+          assert.ok(response.ok, await response.text());
+        }
+      });
+      await write(async (read, _append, create) => {
+        assert.ok(await read(classPath));
+        assert.ok(await read(studentPath));
+        assert.ok(await read(`${ROOT}/staffAccess/${TEACHER.email}`));
+        assert.equal(await read(marker), null);
+        create(marker, { count: '1', fingerprint: 'a'.repeat(64) });
+        create(task, entry);
+      });
+      await assertSucceeds(getDoc(doc(owner, task)));
+      await assertFails(getDoc(doc(otherStudent, task)));
+      await assertFails(getDoc(doc(otherTeacher, task)));
+      await assertFails(getDocs(collection(teacher, tasks)));
+      const byClass = db => query(collection(db, tasks), where('scope', '==', scope));
+      assert.equal((await assertSucceeds(getDocs(byClass(teacher)))).size, 1);
+      await assertFails(getDocs(byClass(otherTeacher)));
+      await assertSucceeds(getDocs(query(collection(owner, tasks), where('subjectKey', '==', entry.subjectKey))));
+      await assertFails(updateDoc(doc(owner, task), { archivedAt }));
+      await assertFails(updateDoc(doc(otherTeacher, task), { archivedAt }));
+      await assertFails(updateDoc(doc(teacher, task), { title: 'Manipulado', archivedAt }));
+      await assertFails(setDoc(doc(teacher, `${ROOT}/students/${OTHER_STUDENT.id}/learningTasks/${key}`), entry));
+      await assertFails(updateDoc(doc(teacher, studentPath), { learningClassMigration: [] }));
+      await assertSucceeds(updateDoc(doc(teacher, task), { archivedAt }));
+      await assertSucceeds(updateDoc(doc(teacher, task), { archivedAt: '' }));
+      const legacy = `${tasks}/${scope}~anterior`;
+      await assertSucceeds(setDoc(doc(teacher, legacy), {
+        kind: 'archive', scope, id: 'anterior', subjectKey: entry.subjectKey, archivedAt
+      }));
+      await assertSucceeds(updateDoc(doc(teacher, legacy), { archivedAt: '' }));
+      await assertFails(setDoc(doc(teacher, `${classPath}/personalResourceAssignments/invalido`), { count: '1', fingerprint: 'erróneo' }));
+    });
 
     await t.test('cada alumno registra solo la lectura de sus avisos con hora del servidor', async () => {
       const owner = authenticated(testEnv, STUDENT);

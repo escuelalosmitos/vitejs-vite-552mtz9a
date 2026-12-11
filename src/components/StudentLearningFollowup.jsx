@@ -8,7 +8,7 @@ const field = 'w-full rounded-xl border border-zinc-200 bg-white p-3 text-sm tex
 const formatDate = value => new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value));
 const isPilotVideo = entry => Boolean(learningMigrationClassPath && entry.resourceType?.startsWith('video/'));
 
-export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false }) {
+export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false, allowAdd = false }) {
   const [params, setParams] = useState(null);
   const [entries, setEntries] = useState([]);
   const [cursor, setCursor] = useState('');
@@ -49,7 +49,10 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
     setBusy(true);
     setError('');
     try {
-      await requestFollowup(user, { ...params, ...values, action: 'add', requestId });
+      await requestFollowup(user, allowAdd ? {
+        action: 'assignResource', classPath, requestId, title: values.title, notes: values.notes,
+        url: values.driveUrl, targetScope: 'students', targetStudentIds: [studentId]
+      } : { ...params, ...values, action: 'add', requestId });
       await load(false);
     } catch (err) {
       setError(err.message);
@@ -78,26 +81,28 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
           <button type="button" className={statusButton} disabled={busy} aria-pressed={params?.archived === false} onClick={() => load(false)}>Pendientes</button>
           <button type="button" className={statusButton} disabled={busy} aria-pressed={params?.archived === true} onClick={() => load(true)}>Archivados</button>
         </div>
-        {classPath && !readOnly && params && !writing && <button type="button" className={button} disabled={busy} onClick={() => {
+        {classPath && (!readOnly || allowAdd) && params && !writing && <button type="button" className={button} disabled={busy} onClick={() => {
           setRequestId(crypto.randomUUID());
           setWriting(true);
-        }}>Añadir anotación</button>}
+        }}>{allowAdd ? 'Añadir tarea' : 'Añadir anotación'}</button>}
       </div>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {writing && <form className="space-y-3" onSubmit={save}>
         <label className="block text-sm font-bold">Título<input className={field} name="title" required maxLength={120} /></label>
         <label className="block text-sm font-bold">Indicaciones para el alumno<textarea className={field} name="notes" rows={3} maxLength={3000} /></label>
-        {resources.length > 0 && <label className="block text-sm font-bold">Reutilizar un recurso de la clase
+        {!allowAdd && resources.length > 0 && <label className="block text-sm font-bold">Reutilizar un recurso de la clase
           <select name="classResourceId" className={field}>
             <option value="">Selecciona un recurso</option>
             {resources.map(resource => <option key={resource.id} value={resource.id}>{resource.title}</option>)}
           </select>
         </label>}
-        <label className="block text-sm font-bold">Enlace al archivo restringido de Drive
-          <input className={field} name="driveUrl" type="url" maxLength={500} placeholder="Opcional si eliges un recurso de la clase" />
+        <label className="block text-sm font-bold">{allowAdd ? 'Enlace (opcional)' : 'Enlace al archivo restringido de Drive'}
+          <input className={field} name="driveUrl" type="url" maxLength={allowAdd ? 2048 : 500}
+            placeholder={allowAdd ? 'https://…' : 'Opcional si eliges un recurso de la clase'} />
+          {allowAdd && <span className="mt-1 block text-xs font-normal text-zinc-600">Para Drive, usa un archivo restringido de Recursos.</span>}
         </label>
         <div className="flex flex-wrap gap-2">
-          <button type="submit" className={button} disabled={busy}>Guardar anotación</button>
+          <button type="submit" className={button} disabled={busy}>{allowAdd ? 'Guardar tarea' : 'Guardar anotación'}</button>
           <button type="button" className={button} disabled={busy} onClick={() => setWriting(false)}>Cancelar</button>
         </div>
       </form>}

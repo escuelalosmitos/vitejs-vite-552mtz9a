@@ -677,3 +677,93 @@ test('el seguimiento en paralelo verifica la matrícula vigente y sirve la copia
   profile.globalStatus = 'baja';
   assert.equal((await handler(media('school-pupil', 'alumno'))).status, 403);
 });
+
+test('el profesorado asigna, archiva y restaura tareas propias durante la convivencia con recursos por clase', async () => {
+  const active = `${root}/users/elia/recurringClasses/grupo`;
+  const transfer = `${root}/users/paco/recurringClasses/grupo`;
+  const legacy = { id: 'hoja-anterior', classPath: active, source: 'school-import',
+    instrument: 'Guitarra', copyRef: 'copia', title: 'Hoja anterior', archivedAt: '' };
+  const student = { learningClassMigration: [legacy] };
+  const legacyResource = { id: 'recurso-clase', url: 'https://example.test/legacy' };
+  const classData = { subject: 'Guitarra', teacher: 'Elia', resources: [legacyResource],
+    studentIds: ['alumno', 'otro', 'futuro'],
+    students: [{ id: 'alumno' }, { id: 'otro' }, { id: 'futuro', classStartDate: '2027-01-01' }] };
+  const students = {
+    'school-pupil': ['alumno', 'alumno@example.test'], 'another-pupil': ['otro', 'otro@example.test']
+  };
+  const teachers = { teacher: 'elia@example.test', unrelated: 'paco@example.test' };
+  const rows = new Map([
+    [active, classData], [transfer, { ...classData, teacher: 'Paco' }],
+    [personPath, student], [`${root}/students/otro`, {}], [`${root}/students/futuro`, {}],
+    ...Object.entries(students).map(([uid, [studentId, email]]) => [`${root}/access/${uid}`, { role: 'student', studentId, email }]),
+    ...Object.values(teachers).map(email => [`${root}/staffAccess/${email}`, {
+      role: 'teacher', email, teacherNameLower: email.split('@')[0]
+    }])
+  ]);
+  const config = readClassMigration(JSON.stringify({ classPath: before,
+    files: [{ id: 'piloto', fileId: 'original-privado', mimeType: 'application/pdf' }] }));
+  const schoolImport = readSchoolImport(JSON.stringify([{ id: 'copia', fileId: 'protegida', mimeType: 'application/pdf' }]));
+  const read = async path => rows.get(path) || null;
+  const proof = { fileId: 'archivo-nuevo', mimeType: 'application/pdf', folderVersion: '1', fileVersion: '2' };
+  const opts = {
+    schoolFollowup: true, schoolAssignments: true, schoolImport, sealKey: 'b'.repeat(64),
+    queryTasks: async (studentId, field, value) => [...rows].filter(([path, data]) =>
+      path.startsWith(`${root}/students/${studentId}/learningTasks/`) && data[field] === value)
+      .map(([, data]) => data),
+    inTransaction: operation => operation(read,
+      () => assert.fail('La ficha histórica se conserva'),
+      (path, data) => { assert.equal(rows.has(path), false); rows.set(path, data); },
+      () => assert.fail('El estado histórico se conserva'),
+      (path, data) => rows.set(path, { ...rows.get(path), ...data }))
+  };
+  const send = (uid, values, method = 'POST') => createLearningHandler({
+    store: migrationStore(config, read, opts), migrationClassPath: before, migrationAssignments: true,
+    schoolFollowup: true, schoolAssignments: true, date: () => '2026-12-11',
+    now: () => new Date('2026-12-11T12:00:00Z'),
+    verifyToken: async name => ({ uid: name, email: teachers[name] || students[name][1] }),
+    drive: {
+      async verifyNew(id) { assert.equal(id, proof.fileId); return { mimeType: proof.mimeType, proof }; },
+      async check(id) { assert.ok(['protegida', proof.fileId].includes(id)); return { mimeType: 'application/pdf' }; },
+      async open() { return new Response('%PDF-1.7'); }
+    }
+  })(new Request(`https://example.test/api/seguimiento${method === 'GET' ? `?${new URLSearchParams(values)}` : ''}`, {
+    method, headers: { Authorization: `Bearer ${uid}` }, ...(method === 'POST' && { body: JSON.stringify(values) })
+  }));
+  const targeted = { action: 'assignResource', classPath: active, requestId: 'hoja', title: 'Hoja nueva',
+    targetScope: 'students', targetStudentIds: ['alumno'], url: 'https://drive.google.com/file/d/archivo-nuevo/view' };
+  assert.equal((await send('unrelated', targeted)).status, 403);
+  assert.equal((await send('school-pupil', targeted)).status, 403);
+  assert.equal((await send('teacher', { ...targeted, targetStudentIds: ['futuro'] })).status, 409);
+  assert.equal((await send('teacher', targeted)).status, 201);
+  assert.equal((await send('teacher', targeted)).status, 200);
+  const group = await send('teacher', { ...targeted, requestId: 'tarea', title: 'Practicar', notes: 'Dos vueltas',
+    url: '', targetScope: 'class', targetStudentIds: [] });
+  assert.equal(group.status, 201);
+  assert.equal((await group.json()).count, 2);
+  assert.equal([...rows.keys()].some(path => path.includes('/futuro/learningTasks/')), false);
+  const list = (uid, studentId, archived = false, enrollmentPath = active) => send(uid, {
+    action: 'list', studentId, subject: 'Guitarra', archived, enrollmentPath
+  }).then(response => response.json());
+  const personalId = 'elia~grupo~hoja';
+  const classTaskId = 'elia~grupo~tarea';
+  assert.deepEqual(new Set((await list('school-pupil', 'alumno')).entries.map(entry => entry.id)),
+    new Set([personalId, classTaskId, legacy.id]));
+  assert.deepEqual((await list('another-pupil', 'otro')).entries.map(entry => entry.id), [classTaskId]);
+  const archive = { action: 'archive', studentId: 'alumno', entryId: personalId, classPath: active, archived: true };
+  assert.equal((await send('school-pupil', archive)).status, 403);
+  assert.equal((await send('unrelated', archive)).status, 403);
+  assert.equal((await send('teacher', archive)).status, 200);
+  assert.equal((await send('teacher', { ...archive, entryId: legacy.id })).status, 200);
+  assert.deepEqual(new Set((await list('school-pupil', 'alumno', true)).entries.map(entry => entry.id)),
+    new Set([personalId, legacy.id]));
+  assert.equal((await send('teacher', { ...archive, archived: false })).status, 200);
+  assert.equal((await send('teacher', { ...archive, entryId: legacy.id, archived: false })).status, 200);
+  assert.equal((await list('school-pupil', 'alumno', true)).entries.length, 0);
+  assert.deepEqual(classData.resources, [legacyResource]);
+  assert.equal(legacy.archivedAt, '');
+  const media = { studentId: 'alumno', subject: 'Guitarra', entryId: personalId, enrollmentPath: transfer };
+  assert.equal((await send('school-pupil', media, 'GET')).status, 200);
+  assert.equal((await send('another-pupil', { ...media, studentId: 'otro' }, 'GET')).status, 403);
+  student.globalStatus = 'baja';
+  assert.equal((await send('school-pupil', media, 'GET')).status, 403);
+});

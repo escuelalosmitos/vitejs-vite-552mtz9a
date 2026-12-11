@@ -584,3 +584,46 @@ test('el segundo piloto comparte las funciones del primero y mantiene aisladas l
   assert.equal((await post('paco', { ...archive, archived: false })).status, 200);
   assert.deepEqual((await (await post('sabado', studentList)).json()).entries.map(entry => entry.id), ['nueva']);
 });
+
+test('el piloto de otro profesor abre solo las copias importadas y asignadas a su clase', async () => {
+  const primary = `${root}/users/paco_escuelalosmitos_com/recurringClasses/1779536427657`;
+  const scope = `${root}/users/elia_escuelalosmitos_com/recurringClasses/1779877049723`;
+  const mapping = (classPath, fileId) => readClassMigration(JSON.stringify({ classPath,
+    files: [{ id: 'hoja', fileId, mimeType: 'application/pdf' }] }));
+  const config = mapping(primary, 'copia-del-lunes');
+  const legacyImport = mapping(scope, 'copia-de-elia');
+  const record = { classes: ['1779877049723'], learningClassMigration: [
+    { id: 'hoja', legacyId: 'hoja', classPath: scope, instrument: 'Guitarra', source: 'legacy-import' }
+  ] };
+  const rows = new Map([
+    [scope, { subject: 'Guitarra', teacher: 'Elia', studentIds: ['alumno'], students: [{ id: 'alumno' }] }],
+    [personPath, record],
+    [`${root}/access/school-pupil`, { role: 'student', studentId: 'alumno', email: 'alumno@example.test' }],
+    [`${root}/staffAccess/elia@example.test`, { role: 'teacher', email: 'elia@example.test', teacherNameLower: 'elia' }]
+  ]);
+  const handler = createLearningHandler({
+    store: migrationStore(config, async path => rows.get(path) || null, { legacyImport }),
+    migrationClassPath: primary,
+    drive: {
+      async check(fileId) {
+        assert.equal(fileId, 'copia-de-elia');
+        return { mimeType: 'application/pdf' };
+      },
+      async open() { return new Response('%PDF-1.7'); }
+    },
+    verifyToken: async uid => ({ uid, email: {
+      'school-pupil': 'alumno@example.test', teacher: 'elia@example.test', visitor: 'otro@example.test'
+    }[uid] })
+  });
+  const get = (token, extras = '') => handler(new Request(
+    `https://example.test/api/seguimiento?studentId=alumno&subject=Guitarra&entryId=hoja${extras}`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  ));
+  const response = await get('school-pupil');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'application/pdf');
+  assert.equal(await response.text(), '%PDF-1.7');
+  assert.equal((await get('teacher', `&classPath=${scope}`)).status, 200);
+  assert.equal((await get('visitor')).status, 403);
+  assert.equal((await get('teacher', `&classPath=${primary}`)).status, 403);
+});

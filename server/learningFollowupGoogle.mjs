@@ -3,6 +3,7 @@ import { ExternalAccountClient, OAuth2Client } from 'google-auth-library';
 import { createLearningHandler, LearningError } from './learningFollowup.mjs';
 import { migrationStore, readClassMigration, readVerifiedDriveVersions } from './learningProductionMigration.mjs';
 import { driveVerificationSettings, verifyDriveSharing } from './learningDriveVerification.mjs';
+import { learningPilotClassPaths } from '../src/components/learningPilotScope.js';
 
 const appPath = 'artifacts/default-app-id';
 const scopes = ['https://www.googleapis.com/auth/datastore', 'https://www.googleapis.com/auth/drive.readonly'];
@@ -255,6 +256,9 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
 
   const folder = env.LEARNING_DRIVE_FOLDER;
   const verification = migration ? driveVerificationSettings(env) : null;
+  const legacyImportConfig = migration && verification && readClassMigration(env.LEARNING_LEGACY_IMPORT);
+  const legacyImport = legacyImportConfig && legacyImportConfig.classPath !== migration.classPath
+    && learningPilotClassPaths(migration.classPath).has(legacyImportConfig.classPath) ? legacyImportConfig : undefined;
   const configuredVersions = env.LEARNING_DRIVE_VERIFIED_VERSIONS;
   const verifiedVersions = migration && configuredVersions !== undefined
     ? readVerifiedDriveVersions(configuredVersions, folder, [...migration.files.values()].map(item => item.fileId)) : null;
@@ -366,13 +370,14 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
 
   if (checkCopies) {
     if (!migration) return null;
-    return async () => Promise.allSettled([...migration.files.values()].map(async ({ fileId, resourceType }) => {
-      if (!verifiedVersions) {
+    const copies = [...migration.files.values(), ...(legacyImport?.files.values() || [])];
+    return async () => Promise.allSettled(copies.map(async ({ fileId, resourceType }, index) => {
+      if (!verifiedVersions && index < migration.files.size) {
         const [file, parent] = await Promise.all([fileId, folder].map(id => driveMetadata(id, 'version')));
         if (!file.version || !parent.version) throw driveError('versions-missing');
         return { version: file.version, folderVersion: parent.version };
       }
-      const file = await drive.check(fileId);
+      const file = index < migration.files.size ? await drive.check(fileId) : await drive.verifyNew(fileId);
       const response = await drive.open(fileId, null, null, file);
       const reader = response.body?.getReader();
       try {
@@ -428,6 +433,7 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
       return createLearningHandler({
         store: migrationStore(migration, readAsStudent, {
           sealKey: verification?.sealKey,
+          legacyImport,
           inTransaction: migrationAssignments ? assignmentWriter({ documents, readDocument: readUserDocument, commit }) : undefined
         }), drive, migrationClassPath: migration.classPath, migrationAssignments, verifyToken
       })(request);

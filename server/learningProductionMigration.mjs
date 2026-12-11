@@ -38,7 +38,7 @@ export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
   }
 }
 
-export function migrationStore(config, fetchDocument, { sealKey, inTransaction } = {}) {
+export function migrationStore(config, fetchDocument, { sealKey, inTransaction, legacyImport } = {}) {
   const cache = new Map();
   const pilotPaths = learningPilotClassPaths(config.classPath);
   const isMarker = path => {
@@ -53,6 +53,10 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction }
   function resolveEntry(studentId, item) {
     const fixed = item.classPath === config.classPath ? config.files.get(item.id) : null;
     if (fixed) return { ...item, ...fixed, audience: 'class' };
+    if (item.source === 'legacy-import' && item.legacyId === item.id && item.classPath === legacyImport?.classPath) {
+      const imported = legacyImport.files.get(item.id);
+      return imported ? { ...item, ...imported, audience: 'class' } : null;
+    }
     if (!sealKey || item.source !== 'portal') return null;
     if (!item.sealedFile) return item.externalUrl ? { ...item, audience: 'class' } : null;
     const proof = unsealDriveFile(sealKey, studentId, item);

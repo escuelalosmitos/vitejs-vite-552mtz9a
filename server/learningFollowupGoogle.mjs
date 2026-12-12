@@ -340,8 +340,8 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     async check(fileId, proof) {
       if (!folder || !identifier.test(folder)) throw new LearningError(503, 'El acceso a Drive todavía no está activado.');
       const data = await driveMetadata(fileId, fileFields);
-      if (previewOnly) {
-        if (fileId !== pilotFileId && !previewVideos.some(video => video.fileId === fileId)) throw driveError('preview-file-scope');
+      if (previewOnly && proof?.previewSharedDrive) {
+        if (fileId !== pilotFileId) throw driveError('preview-file-scope');
         const pilotFolder = await driveMetadata(folder, `${folderFields},driveId`);
         if (pilotFolder.trashed || pilotFolder.mimeType !== 'application/vnd.google-apps.folder') throw driveError('preview-folder-changed');
         return checkSharedFile(fileId, data, pilotFolder.driveId);

@@ -68,6 +68,7 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
         if (previewStudentId === studentId && previewFile) {
           saved.push({
             id: 'pdf-profesorado-preview', title: 'Profesorado · PDF de prueba', fileId: previewFile,
+            driveProof: { previewSharedDrive: true },
             resourceType: 'application/pdf', audience: 'class', instrument: ownerClass.subject,
             archivedAt: '', createdAt: '2026-12-12T00:00:00.000Z', author: 'Escuela Los Mitos'
           });

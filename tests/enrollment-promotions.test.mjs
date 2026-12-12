@@ -244,12 +244,17 @@ test('la promoción destaca sus turnos junto a los habituales y cada selección 
   assert.equal(form.context.window.location.href, other.url);
   form.element('use-promotion').checked = false; form.element('use-promotion').dispatchEvent({ type: 'change' });
   assert.deepEqual(options(), [turn.selectionId, other.selectionId]);
+  assert.equal(form.element('promotion-turn-picker').hidden, false);
+  assert.equal(form.element('horario').hidden, true);
+  assert.equal(form.element('promotion-turn-options').children[0].children[1].textContent, turn.precio);
   form.change('horario', other.selectionId);
   form.element('use-promotion').checked = true; form.element('use-promotion').dispatchEvent({ type: 'change' });
   assert.deepEqual(options(), [turn.selectionId, other.selectionId]); assert.equal(form.element('horario').value, other.selectionId);
   assert.equal(form.element('continuar').disabled, false);
   form.tick(campaign().endsAt + 1);
   assert.equal(form.element('campaign-banner').style.display, 'none'); assert.deepEqual(options(), [turn.selectionId, other.selectionId]);
+  assert.equal(form.element('promotion-turn-picker').hidden, false);
+  assert.equal(form.element('promotion-turn-options').children[0].children[1].textContent, turn.precio);
   form.change('horario', ''); assert.equal(form.element('continuar').disabled, true);
 });
 
@@ -257,6 +262,8 @@ test('el inicio de una campaña en una pestaña abierta mantiene las tarifas nor
   const form = makeForm(); form.tick(campaign().startsAt - 1);
   form.emit([{ ...campaign(), centers: ['Tarragona'] }], [turn]); form.select('Guitarra');
   assert.equal(form.element('campaign-banner').style.display, 'none'); assert.equal(form.element('horario').options.length, 1);
+  assert.equal(form.element('promotion-turn-picker').hidden, false);
+  assert.equal(form.element('promotion-turn-options').children[0].children[1].textContent, turn.precio);
   form.tick(inCampaign);
   assert.equal(form.element('campaign-banner').style.display, 'block');
   assert.equal(form.element('use-promotion').checked, true); assert.equal(form.element('horario').options.length, 1);

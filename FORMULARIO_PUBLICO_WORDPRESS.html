@@ -492,7 +492,7 @@
     const picker = document.getElementById('promotion-turn-picker');
     const summary = document.getElementById('promotion-turn-summary');
     const list = document.getElementById('promotion-turn-options');
-    const show = showPromotionPrices() && rows.length > 0;
+    const show = rows.length > 0;
     picker.hidden = !show;
     select.hidden = show;
     picker.open = false;

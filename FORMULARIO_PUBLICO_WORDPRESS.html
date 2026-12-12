@@ -508,11 +508,13 @@
       const heading = document.createElement('span');
       heading.textContent = `${turn.horario} · ${turn.maxCap === 1 ? 'Particular' : `Grupo de ${turn.maxCap}`} · ${turn.plazas} ${turn.plazas === 1 ? 'plaza libre' : 'plazas libres'}`;
       button.appendChild(heading);
-      if (turn.inicio) {
-        const start = document.createElement('small');
+      const start = document.createElement('small');
+      if (turn.inicio && (turn.autoAdvanceStartDate || daysUntil(turn.inicio) > 0)) {
         start.textContent = `Inicio previsto ${fmtDateShort(turn.inicio)}`;
-        button.appendChild(start);
+      } else {
+        start.textContent = turn.autoAdvanceStartDate ? 'Inicio previsto por confirmar' : 'Incorporación inmediata';
       }
+      button.appendChild(start);
       const offers = promotionalTurnQuotes(turn, instrument);
       for (const offer of offers) {
         const detail = document.createElement('small');

@@ -233,10 +233,11 @@ test('la promoción destaca sus turnos junto a los habituales y cada selección 
   assert.match(form.element('escuela').options[0].textContent, /Hay oferta/);
   assert.match(form.element('instrumento').options.find(option => option.value === 'Bajo').textContent, /Hay oferta/);
   const [promoted, usual] = form.element('promotion-turn-options').children;
-  assert.match(promoted.children[1].textContent, /En promoción/);
-  assert.match(promoted.children[1].children[0].textContent, /60/);
-  assert.match(promoted.children[1].children[1].textContent, /30/);
-  assert.doesNotMatch(usual.children[1].textContent, /En promoción/);
+  const promotedPrice = promoted.children.at(-1);
+  assert.match(promotedPrice.textContent, /En promoción/);
+  assert.match(promotedPrice.children[0].textContent, /60/);
+  assert.match(promotedPrice.children[1].textContent, /30/);
+  assert.equal(usual.children.at(-1).textContent, other.precio);
   usual.dispatchEvent({ type: 'click' });
   assert.equal(form.element('horario').value, other.selectionId);
   assert.equal(form.element('continuar').disabled, false);
@@ -246,7 +247,7 @@ test('la promoción destaca sus turnos junto a los habituales y cada selección 
   assert.deepEqual(options(), [turn.selectionId, other.selectionId]);
   assert.equal(form.element('promotion-turn-picker').hidden, false);
   assert.equal(form.element('horario').hidden, true);
-  assert.equal(form.element('promotion-turn-options').children[0].children[1].textContent, turn.precio);
+  assert.equal(form.element('promotion-turn-options').children[0].children.at(-1).textContent, turn.precio);
   form.change('horario', other.selectionId);
   form.element('use-promotion').checked = true; form.element('use-promotion').dispatchEvent({ type: 'change' });
   assert.deepEqual(options(), [turn.selectionId, other.selectionId]); assert.equal(form.element('horario').value, other.selectionId);
@@ -254,7 +255,7 @@ test('la promoción destaca sus turnos junto a los habituales y cada selección 
   form.tick(campaign().endsAt + 1);
   assert.equal(form.element('campaign-banner').style.display, 'none'); assert.deepEqual(options(), [turn.selectionId, other.selectionId]);
   assert.equal(form.element('promotion-turn-picker').hidden, false);
-  assert.equal(form.element('promotion-turn-options').children[0].children[1].textContent, turn.precio);
+  assert.equal(form.element('promotion-turn-options').children[0].children.at(-1).textContent, turn.precio);
   form.change('horario', ''); assert.equal(form.element('continuar').disabled, true);
 });
 
@@ -263,7 +264,7 @@ test('el inicio de una campaña en una pestaña abierta mantiene las tarifas nor
   form.emit([{ ...campaign(), centers: ['Tarragona'] }], [turn]); form.select('Guitarra');
   assert.equal(form.element('campaign-banner').style.display, 'none'); assert.equal(form.element('horario').options.length, 1);
   assert.equal(form.element('promotion-turn-picker').hidden, false);
-  assert.equal(form.element('promotion-turn-options').children[0].children[1].textContent, turn.precio);
+  assert.equal(form.element('promotion-turn-options').children[0].children.at(-1).textContent, turn.precio);
   form.tick(inCampaign);
   assert.equal(form.element('campaign-banner').style.display, 'block');
   assert.equal(form.element('use-promotion').checked, true); assert.equal(form.element('horario').options.length, 1);
@@ -272,6 +273,26 @@ test('el inicio de una campaña en una pestaña abierta mantiene las tarifas nor
   assert.equal(form.element('promotion-empty-turns').style.display, 'block');
   form.element('use-promotion').checked = false; form.element('use-promotion').dispatchEvent({ type: 'change' });
   assert.equal(form.element('horario').options.length, 1); assert.equal(form.element('promotion-empty-turns').style.display, 'none');
+});
+
+test('el desplegable distingue la incorporación inmediata de los inicios previstos de clase', () => {
+  const form = makeForm();
+  const turns = [
+    { ...turn, inicio: '2026-10-05' },
+    { ...turn, selectionId: 'without-date', timeStr: '19:10' },
+    { ...turn, selectionId: 'starts-today', timeStr: '19:20', inicio: '2026-11-24' },
+    { ...turn, selectionId: 'future-fixed', timeStr: '19:30', inicio: '2026-12-07' },
+    { ...turn, selectionId: 'formation', timeStr: '19:40', inicio: '2026-10-05', autoAdvanceStartDate: true, closedStartDates: ['2026-12-07'] },
+    { ...turn, selectionId: 'formation-without-date', timeStr: '19:50', autoAdvanceStartDate: true }
+  ];
+  form.emit([], turns);
+  form.select('Guitarra');
+  const labels = form.element('promotion-turn-options').children.map(option => option.children[1].textContent);
+  assert.deepEqual(labels, [
+    'Incorporación inmediata', 'Incorporación inmediata', 'Incorporación inmediata',
+    'Inicio previsto 07/12/2026', 'Inicio previsto 14/12/2026', 'Inicio previsto por confirmar'
+  ]);
+  assert.match(form.element('summaryBody').textContent, /Inicio: inmediato/);
 });
 
 async function makeAdmin(onSave, extraProps = {}) {

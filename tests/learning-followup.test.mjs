@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { inspectSharedDriveFile } from '../server/learningSharedDrive.mjs';
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -425,6 +426,7 @@ test('el Preview guarda y entrega un documento solo a la ficha ficticia', async 
   const config = { classPath: before, files: new Map() };
   const store = migrationStore(config, read, {
     previewFile: 'archivo-prueba',
+    previewStudentId: 'alumno',
     previewVideos: { studentId: 'alumno', files: [
       { id: 'video-prueba-preview', title: 'Vídeo de prueba', fileId: 'video-privado' },
       { id: 'leccion-real-prueba-preview', title: 'Lección de prueba', fileId: 'leccion-privada' }
@@ -459,6 +461,7 @@ test('el Preview guarda y entrega un documento solo a la ficha ficticia', async 
   const params = { action: 'list', studentId: 'alumno', subject: 'Guitarra' };
   const list = await (await post('school-pupil', params)).json();
   assert.equal(list.entries.find(entry => entry.id === 'prueba')?.title, assignment.title);
+  assert.equal(list.entries.find(entry => entry.id === 'pdf-profesorado-preview')?.resourceType, 'application/pdf');
   const video = list.entries.find(entry => entry.id === 'video-prueba-preview');
   assert.equal(video.resourceType, 'video/mp4');
   assert.equal(list.entries.find(entry => entry.id === 'leccion-real-prueba-preview')?.resourceType, 'video/mp4');
@@ -473,10 +476,48 @@ test('el Preview guarda y entrega un documento solo a la ficha ficticia', async 
   }));
   assert.equal(file.status, 200);
   assert.equal(await file.text(), 'PDF de prueba');
+  const sharedPdf = entryId => handler(new Request(`${base}?studentId=alumno&subject=Guitarra&entryId=${entryId}`, {
+    headers: { Authorization: 'Bearer school-pupil' }
+  }));
+  assert.equal((await sharedPdf('pdf-profesorado-preview')).status, 200);
+  assert.equal((await sharedPdf('archivo-prueba')).status, 403);
   rows.get(personPath).globalStatus = 'baja';
   const revoked = await post('school-pupil', renewal);
   assert.equal(revoked.status, 403);
   assert.equal(revoked.headers.has('set-cookie'), false);
   const production = migrationStore(config, read);
   assert.deepEqual((await production.list(entries, 12, '', false)).items, []);
+});
+test('Profesorado comprueba el identificador de la unidad y los permisos efectivos del archivo real', async () => {
+  const driveId = 'profesorado';
+  const base = { driveId, parents: ['subcarpeta'], mimeType: 'application/pdf', version: '4', capabilities: { canDownload: true } };
+  const requests = [];
+  const allowed = await inspectSharedDriveFile({
+    driveId, fileId: 'atajo', data: { driveId, mimeType: 'application/vnd.google-apps.shortcut', shortcutDetails: { targetId: 'pdf' } },
+    readMetadata: async id => { assert.equal(id, 'pdf'); return base; },
+    readPermissions: async (id, token) => {
+      requests.push([id, token]);
+      return token
+        ? { permissions: [{ type: 'user' }] }
+        : { permissions: [{ type: 'group' }], nextPageToken: 'siguiente' };
+    }
+  });
+  assert.equal(allowed.fileId, 'pdf');
+  assert.deepEqual(requests, [['pdf', undefined], ['pdf', 'siguiente']]);
+
+  const direct = (data, permissions) => inspectSharedDriveFile({
+    driveId, fileId: 'pdf', data, readPermissions: async () => ({ permissions })
+  });
+  for (const permission of [{ type: 'anyone' }, { type: 'domain' }, { type: 'user', view: 'published' }]) {
+    await assert.rejects(direct(base, [{ type: 'user' }, permission]), { status: 422 });
+  }
+  await assert.rejects(direct(base, []), { status: 422 });
+  await assert.rejects(direct({ ...base, driveId: 'otra-unidad' }, [{ type: 'user' }]), { status: 422 });
+  await assert.rejects(direct({ ...base, trashed: true }, [{ type: 'user' }]), { status: 422 });
+  await assert.rejects(direct({ ...base, capabilities: { canDownload: false } }, [{ type: 'user' }]), { status: 422 });
+  await assert.rejects(inspectSharedDriveFile({
+    driveId, fileId: 'atajo', data: { driveId, mimeType: 'application/vnd.google-apps.shortcut', shortcutDetails: { targetId: 'externo' } },
+    readMetadata: async () => ({ ...base, driveId: 'otra-unidad' }),
+    readPermissions: () => assert.fail('Fuera de la unidad autorizada')
+  }), { status: 422 });
 });

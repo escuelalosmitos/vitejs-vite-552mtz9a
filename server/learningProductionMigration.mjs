@@ -37,7 +37,7 @@ export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
   }
 }
 
-export function migrationStore(config, fetchDocument, { sealKey, inTransaction, previewFile, previewVideos } = {}) {
+export function migrationStore(config, fetchDocument, { sealKey, inTransaction, previewFile, previewStudentId, previewVideos } = {}) {
   const cache = new Map();
   const markerPrefix = `${config.classPath}/personalResourceAssignments/`;
   const isMarker = path => path.startsWith(markerPrefix) && idPattern.test(path.slice(markerPrefix.length));
@@ -62,10 +62,17 @@ export function migrationStore(config, fetchDocument, { sealKey, inTransaction, 
         const proof = unsealDriveFile(sealKey, studentId, item);
         return proof ? [{ ...item, fileId: proof.fileId, driveProof: proof, audience: 'class' }] : [];
       });
-    if (previewVideos?.studentId === studentId) {
+    if (previewStudentId === studentId || previewVideos?.studentId === studentId) {
       const ownerClass = await read(config.classPath);
       if (ownerClass?.subject && subjectKey(ownerClass.subject) === instrument) {
-        for (const video of previewVideos.files) {
+        if (previewStudentId === studentId && previewFile) {
+          saved.push({
+            id: 'pdf-profesorado-preview', title: 'Profesorado · PDF de prueba', fileId: previewFile,
+            resourceType: 'application/pdf', audience: 'class', instrument: ownerClass.subject,
+            archivedAt: '', createdAt: '2026-12-12T00:00:00.000Z', author: 'Escuela Los Mitos'
+          });
+        }
+        for (const video of previewVideos?.studentId === studentId ? previewVideos.files : []) {
           saved.push({ ...video, resourceType: 'video/mp4', audience: 'class', instrument: ownerClass.subject,
             archivedAt: '', createdAt: '2026-12-11T00:00:00.000Z', author: 'Escuela Los Mitos' });
         }

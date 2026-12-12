@@ -241,7 +241,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
     if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) {
       throw new LearningError(416, 'Rango de archivo no válido.');
     }
-    const upstream = await drive.open(entry.fileId, range, request.signal, file);
+    const upstream = await drive.open(file.fileId || entry.fileId, range, request.signal, file);
     if (upstream.status === 416) return new Response(null, { status: 416, headers });
     if (![200, 206].includes(upstream.status)) throw new LearningError(404, 'Este recurso ya no está disponible.');
     const responseHeaders = new Headers({

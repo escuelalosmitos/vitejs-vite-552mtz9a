@@ -760,10 +760,12 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
   assert.equal((await send('teacher', { ...targeted, targetStudentIds: ['futuro'] })).status, 409);
   assert.equal((await send('teacher', targeted)).status, 201);
   assert.equal((await send('teacher', targeted)).status, 200);
+  assert.equal(rows.get(`${active}/personalResourceAssignments/hoja`).assignedAt, '2026-12-11T12:00:00.000Z');
   const group = await send('teacher', { ...targeted, requestId: 'tarea', title: 'Practicar', notes: 'Dos vueltas',
     url: '', targetScope: 'class', targetStudentIds: [] });
   assert.equal(group.status, 201);
   assert.equal((await group.json()).count, 2);
+  assert.equal(rows.get(`${active}/personalResourceAssignments/tarea`).assignedAt, undefined);
   assert.equal([...rows.keys()].some(path => path.includes('/futuro/learningTasks/')), false);
   const list = (uid, studentId, archived = false, enrollmentPath = active) => send(uid, {
     action: 'list', studentId, subject: 'Guitarra', archived, enrollmentPath

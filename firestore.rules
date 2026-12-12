@@ -1407,9 +1407,14 @@ service cloud.firestore {
 
         match /personalResourceAssignments/{requestId} {
           allow get: if teacherManagesLearningClass(appId, userId, classId);
+          allow list: if teacherManagesLearningClass(appId, userId, classId) && request.query.limit == 1;
           allow create: if teacherManagesLearningClass(appId, userId, classId)
             && requestId.matches('^[A-Za-z0-9_-]{1,128}$')
-            && request.resource.data.keys().hasOnly(['fingerprint', 'count'])
+            && request.resource.data.keys().hasOnly(['fingerprint', 'count', 'assignedAt'])
+            && (!('assignedAt' in request.resource.data) || (
+              request.resource.data.assignedAt is string
+              && request.resource.data.assignedAt.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$')
+            ))
             && request.resource.data.fingerprint is string && request.resource.data.fingerprint.matches('^[0-9a-f]{64}$')
             && request.resource.data.count is string && request.resource.data.count.matches('^[1-9][0-9]{0,2}$');
         }

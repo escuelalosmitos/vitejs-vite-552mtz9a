@@ -27,10 +27,10 @@ for (const name of ['cleanTeacherDisplayName', 'normalizeTeacherKey', 'isSameTea
   assert.ok(declaration, name);
   teachers[name] = vm.runInNewContext(`(${source.slice(...declaration.init.range)})`, teachers);
 }
-const calculate = (records, rate = 23.84) => evaluate('currentMonthAvoidedCompanyCost', {
+const calculate = (records, rate = 23.84, biMonthlySnapshots = []) => evaluate('currentMonthAvoidedCompanyCost', {
   useMemo: callback => callback(),
   uniqueAttendanceRecords: teachers.dedupeAttendanceRecords(records),
-  currentMonthStartStr: '2026-11-01', settings: { costeEmpresa: rate }, ...teachers
+  currentMonthStartStr: '2026-11-01', settings: { costeEmpresa: rate }, biMonthlySnapshots, ...teachers
 });
 
 test('BI excluye horas, importe y motivos de Paco sin perder registros de otros docentes', () => {
@@ -57,6 +57,22 @@ test('BI muestra cero si solo hay horas de Paco y conserva el coste por hora con
   const records = [{ classId: 's1', date: '2026-11-02', teacher: 'Sara', isRenounced: true, duration: 30 }];
   assert.equal(calculate(records, 30).amount, 15);
   assert.equal(calculate(records, 0).amount, 0);
+  assert.equal(calculate(records, 40, [{ month: '2026-11', avoidedCompanyCost: { companyHourlyCost: 30 } }]).amount, 15);
+});
+
+test('el ahorro del mes conserva el cálculo automático y refleja los ajustes positivos y negativos', () => {
+  const context = {
+    baseAvoidedCompanyCost: { amount: 240, hours: 10, companyHourlyCost: 24 },
+    visibleAvoidedAdjustments: [{ minutes: -165 }, { minutes: 45 }],
+    automaticHours: 10
+  };
+  context.adjustmentHours = evaluate('adjustmentHours', context);
+  const result = evaluate('displayedAvoidedCompanyCost', context);
+  assert.equal(result.automaticHours, 10);
+  assert.equal(result.adjustmentHours, -2);
+  assert.equal(result.hours, 8);
+  assert.equal(result.amount, 192);
+  assert.equal(context.baseAvoidedCompanyCost.hours, 10);
 });
 
 test('los filtros CRM combinan criterios en una misma clase y solo envían a seleccionados visibles', () => {
@@ -142,7 +158,7 @@ test('Redes distingue plazas iniciadas y aperturas futuras con texto limpio y fe
   const inactiveCenter = { ...active, refPath: 'inactive', sede: 'Cerrada', subject: 'Sede cerrada' };
   const all = [another, future, recovery, pending, maintenance, futureStudent, noOpening, pastOpening, active, hidden, full, inactiveCenter];
   const offer = (c, inicio = null) => ({ selectionId: buildPublicClassSelectionId(c.refPath), escuela: c.sede,
-    instrumento: c.subject, dayNum: c.dayOfWeek, timeStr: c.time, plazas: 2, inicio });
+    instrumento: c.subject, dayNum: c.dayOfWeek, timeStr: c.time, plazas: 2, maxCap: c.capacity, inicio });
   const offers = [offer(another), offer(active), offer(recovery, '2026-12-01'), offer(future, '2026-12-01'),
     { ...offer(pending, '2026-12-01'), autoAdvanceStartDate: true }, offer(maintenance, '2026-12-01'),
     offer(futureStudent, '2026-12-01'), offer(noOpening), offer(pastOpening, '2026-10-01'), offer(inactiveCenter)];
@@ -174,6 +190,16 @@ test('Redes distingue plazas iniciadas y aperturas futuras con texto limpio y fe
   assert.match(context.text, /CANTO/);
   assert.doesNotMatch(context.text, /SIN FECHA|INICIO VENCIDO|NO PUBLICADO|COMPLETO|SEDE CERRADA|\*|🔹|iniciad|hibernad|formación|Última plaza/i);
   assert.equal(all.length, 12);
+  context.currentBusinessIntelligence = { clasesRentabilidad: [
+    { ...active, isClassOperative: true, beneficio: -10 },
+    { ...another, isClassOperative: true, beneficio: 10 },
+    { ...future, isClassOperative: false, beneficio: -10 },
+    { ...hidden, isClassOperative: true, beneficio: -10 },
+    { ...full, isClassOperative: true, beneficio: -20 }
+  ] };
+  context.publicAvailabilityPublication = { classes: [...offers, { ...offer(full), plazas: 0 }] };
+  generate('negative');
+  assert.equal(context.text, 'SEDE REUS\n\nGUITARRA\nLunes 18h');
   context.publicAvailabilityPublication = { classes: [] };
   generate('future');
   assert.equal(context.mode, 'future');

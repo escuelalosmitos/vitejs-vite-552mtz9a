@@ -7,7 +7,7 @@ import {
   RefreshCcw, PlusCircle, CheckCircle, ShieldAlert, LayoutGrid, FileText, Ghost,
   Megaphone, Send, Link as LinkIcon, ChevronLeft, ChevronRight
 } from 'lucide-react';
-import { collection, query, where, documentId, getDocs, onSnapshot, doc, setDoc, deleteDoc, updateDoc, collectionGroup, runTransaction } from 'firebase/firestore';
+import { collection, query, where, orderBy, limit, documentId, getDocs, getDocsFromServer, onSnapshot, doc, setDoc, deleteDoc, updateDoc, collectionGroup, runTransaction } from 'firebase/firestore';
 import { calculateVacationPayroll, getLocalDayOfWeekFromDate } from './payrollVacationUtils';
 import { createRecoveryCapacityStore } from './recoveryCapacityStore.js';
 import { readRecoveryAttendance } from './recoveryAttendance.js';
@@ -535,14 +535,17 @@ const daysSince = (iso) => {
   return Math.floor((today - d) / (1000 * 60 * 60 * 24));
 };
 
-const buildNotesFreshnessLine = (updatedAt) => {
-  if (!updatedAt) return 'Cuaderno de bitácora: fecha de última actualización no registrada.';
+const buildNotesFreshnessLine = (updatedAt, resourcesUnavailable = false) => {
+  if ((!updatedAt || daysSince(updatedAt) > 30) && resourcesUnavailable) {
+    return 'No se pudo comprobar la fecha de la última asignación de recursos.';
+  }
+  if (!updatedAt) return 'Bitácora y recursos: no consta actividad pedagógica registrada.';
   const formatted = formatDateTimeSpanish(updatedAt);
   const age = daysSince(updatedAt);
   if (age !== null && age > 30) {
-    return `⚠️ Cuaderno de bitácora sin actualizar desde hace ${age} días. Última actualización: ${formatted}.`;
+    return `⚠️ Sin actividad pedagógica registrada en los últimos 30 días. Última actividad: ${formatted}.`;
   }
-  return `Cuaderno de bitácora actualizado: ${formatted}.`;
+  return `Última actividad pedagógica (bitácora o recursos): ${formatted}.`;
 };
 
 const getComputableHoursFromRecords = (recordsList = []) => {
@@ -2864,12 +2867,31 @@ El alumno aparecerá en tu lista solo ese día. El ticket se consumirá únicame
     }
   };
 
-  const buildAttendanceDetails = () => {
+  const buildAttendanceDetails = async () => {
     if (recordsForSelectedDate.length === 0) {
       return 'No hay registros de asistencia guardados para esta fecha.';
     }
 
-    return recordsForSelectedDate.map(record => {
+    const classesByPath = new Map(allRecurringClasses.map(clase => [clase.refPath, clase]));
+    const resourceActivity = new Map();
+    const reportTime = new Date();
+    const loadResourceActivity = async path => {
+      try {
+        const latest = await getDocsFromServer(query(
+          collection(db, path, 'personalResourceAssignments'),
+          where('assignedAt', '<=', reportTime.toISOString()), orderBy('assignedAt', 'desc'), limit(1)
+        ));
+        return { assignedAt: latest.docs[0]?.data().assignedAt };
+      } catch {
+        return { unavailable: true };
+      }
+    };
+    const readClassActivity = path => {
+      if (!resourceActivity.has(path)) resourceActivity.set(path, loadResourceActivity(path));
+      return resourceActivity.get(path);
+    };
+
+    return (await Promise.all(recordsForSelectedDate.map(async record => {
       const students = record.students || [];
 
       if (record.nonComputableReason === 'last_minute_class_not_taught') {
@@ -2915,7 +2937,22 @@ ${affectedStudents}
       const reasonLine = record.isRenounced
         ? `\nMotivo no computable: ${record.nonComputableDetail || nonComputableInfo.detail}`
         : (record.isDeadHourWorked && record.deadHourNote ? `\nHora muerta realizada: ${record.deadHourNote}` : '');
-      const notesFreshnessLine = buildNotesFreshnessLine(record.classNotesUpdatedAt || record.notesUpdatedAt);
+      const candidates = record.classRefPath ? [] : allRecurringClasses.filter(clase => String(clase.id) === String(record.classId));
+      const classPath = record.classRefPath || (candidates.length === 1 ? candidates[0].refPath : '');
+      const clase = classesByPath.get(classPath);
+      const activity = learningSchoolFollowup && clase && !isPunctualClass(clase)
+        ? await readClassActivity(classPath)
+        : {};
+      const dates = [
+        record.classNotesUpdatedAt || record.notesUpdatedAt,
+        clase?.notesUpdatedAt,
+        activity.assignedAt,
+        ...(Array.isArray(clase?.resources) ? clase.resources : []).filter(resource => resource && resource.visibleToStudents !== false
+          && resource.targetScope !== 'teachers' && (resource.url || resource.protectedFileId))
+          .map(resource => resource.createdAt)
+      ].filter(value => typeof value === 'string' && Date.parse(value) <= reportTime.getTime());
+      const latest = dates.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+      const notesFreshnessLine = buildNotesFreshnessLine(latest, activity.unavailable);
       const reportNotes = cleanAttendanceNotesForReport(record);
 
       return `
@@ -2936,7 +2973,7 @@ ${notified}
 Faltaron sin aviso:
 ${absent}
       `.trim();
-    }).join('\n\n---------------------------------\n\n');
+    }))).join('\n\n---------------------------------\n\n');
   };
 
   const buildObservations = (formData = null) => {
@@ -2995,19 +3032,18 @@ ${report?.closingDutyRequired === true
     const monthlyComputableHours = monthlyPayroll.realHours;
     const dailyComputableHours = getComputableHoursFromRecords(recordsForSelectedDate).toFixed(2);
 
-    const payload = {
-      profesor: getOfficialTeacherName(),
-      profesorEmail: user.email,
-      fecha: formatDateSpanish(date),
-      horas: `${monthlyComputableHours}\nHoras declaradas del día: ${dailyComputableHours}`,
-      horasAcumuladasMes: monthlyComputableHours,
-      horasDia: dailyComputableHours,
-      asistenciaDetallada: buildAttendanceDetails(),
-      observaciones: buildObservations(report),
-      enviadoDesde: 'App profesores Escuela Los Mitos'
-    };
-
     try {
+      const payload = {
+        profesor: getOfficialTeacherName(),
+        profesorEmail: user.email,
+        fecha: formatDateSpanish(date),
+        horas: `${monthlyComputableHours}\nHoras declaradas del día: ${dailyComputableHours}`,
+        horasAcumuladasMes: monthlyComputableHours,
+        horasDia: dailyComputableHours,
+        asistenciaDetallada: await buildAttendanceDetails(),
+        observaciones: buildObservations(report),
+        enviadoDesde: 'App profesores Escuela Los Mitos'
+      };
       await fetch(APPS_SCRIPT_URL, {
         method: 'POST',
         mode: 'no-cors',

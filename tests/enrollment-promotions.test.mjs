@@ -223,31 +223,45 @@ test('la estructura admite otra campaña y respeta el enlace original si no se e
   assert.equal(promo.quote([other], turn, 'Bajo', 'group', now, true).destination, turn.url);
 });
 
-test('la promoción limita los turnos ofrecidos y al desactivarla o caducar se recupera todo el listado', () => {
+test('la promoción destaca sus turnos junto a los habituales y cada selección conserva su enlace', () => {
   const form = makeForm();
   const other = { ...turn, selectionId: 'guitar-other-time', timeStr: '18:00', horario: 'Martes a las 18:00h', dayNum: 2 };
   form.emit([{ ...campaign(), selectionIds: [turn.selectionId] }], [turn, other]); form.select('Bajo');
   const options = () => form.element('horario').options.map(item => item.value);
-  assert.deepEqual(options(), [turn.selectionId]);
-  assert.match(form.element('promotion-choice-help').textContent, /horarios incluidos/);
+  assert.deepEqual(options(), [turn.selectionId, other.selectionId]);
+  assert.equal(form.element('horario').hidden, true);
+  assert.match(form.element('escuela').options[0].textContent, /Hay oferta/);
+  assert.match(form.element('instrumento').options.find(option => option.value === 'Bajo').textContent, /Hay oferta/);
+  const [promoted, usual] = form.element('promotion-turn-options').children;
+  assert.match(promoted.children[1].textContent, /En promoción/);
+  assert.match(promoted.children[1].children[0].textContent, /60/);
+  assert.match(promoted.children[1].children[1].textContent, /30/);
+  assert.doesNotMatch(usual.children[1].textContent, /En promoción/);
+  usual.dispatchEvent({ type: 'click' });
+  assert.equal(form.element('horario').value, other.selectionId);
+  assert.equal(form.element('continuar').disabled, false);
+  form.element('continuar').handlers.click();
+  assert.equal(form.context.window.location.href, other.url);
   form.element('use-promotion').checked = false; form.element('use-promotion').dispatchEvent({ type: 'change' });
   assert.deepEqual(options(), [turn.selectionId, other.selectionId]);
   form.change('horario', other.selectionId);
   form.element('use-promotion').checked = true; form.element('use-promotion').dispatchEvent({ type: 'change' });
-  assert.deepEqual(options(), [turn.selectionId]); assert.equal(form.element('horario').value, '');
-  assert.equal(form.element('continuar').disabled, true);
+  assert.deepEqual(options(), [turn.selectionId, other.selectionId]); assert.equal(form.element('horario').value, other.selectionId);
+  assert.equal(form.element('continuar').disabled, false);
   form.tick(campaign().endsAt + 1);
   assert.equal(form.element('campaign-banner').style.display, 'none'); assert.deepEqual(options(), [turn.selectionId, other.selectionId]);
   form.change('horario', ''); assert.equal(form.element('continuar').disabled, true);
 });
 
-test('si no hay turnos incluidos se explica cómo ver todos; al comenzar la campaña se aplica el filtro en una pestaña abierta', () => {
+test('el inicio de una campaña en una pestaña abierta mantiene las tarifas normales cuando no hay oferta para el turno', () => {
   const form = makeForm(); form.tick(campaign().startsAt - 1);
   form.emit([{ ...campaign(), centers: ['Tarragona'] }], [turn]); form.select('Guitarra');
   assert.equal(form.element('campaign-banner').style.display, 'none'); assert.equal(form.element('horario').options.length, 1);
   form.tick(inCampaign);
   assert.equal(form.element('campaign-banner').style.display, 'block');
-  assert.equal(form.element('use-promotion').checked, true); assert.equal(form.element('horario').options.length, 0);
+  assert.equal(form.element('use-promotion').checked, true); assert.equal(form.element('horario').options.length, 1);
+  assert.equal(form.element('horario').value, turn.selectionId);
+  assert.equal(form.element('continuar').disabled, false);
   assert.equal(form.element('promotion-empty-turns').style.display, 'block');
   form.element('use-promotion').checked = false; form.element('use-promotion').dispatchEvent({ type: 'change' });
   assert.equal(form.element('horario').options.length, 1); assert.equal(form.element('promotion-empty-turns').style.display, 'none');

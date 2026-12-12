@@ -22,6 +22,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  orderBy,
+  limit,
   query,
   runTransaction,
   setDoc,
@@ -486,12 +488,19 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
         assert.ok(await read(studentPath));
         assert.ok(await read(`${ROOT}/staffAccess/${TEACHER.email}`));
         assert.equal(await read(marker), null);
-        create(marker, { count: '1', fingerprint: 'a'.repeat(64) });
+        create(marker, { count: '1', fingerprint: 'a'.repeat(64), assignedAt: archivedAt });
         create(task, entry);
       });
       await assertSucceeds(getDoc(doc(owner, task)));
       await assertFails(getDoc(doc(otherStudent, task)));
       await assertFails(getDoc(doc(otherTeacher, task)));
+      const recentResource = db => query(collection(db, `${classPath}/personalResourceAssignments`),
+        where('assignedAt', '<=', archivedAt), orderBy('assignedAt', 'desc'), limit(1));
+      const latest = await assertSucceeds(getDocs(recentResource(teacher)));
+      assert.equal(latest.docs[0].data().assignedAt, archivedAt);
+      await assertFails(getDocs(recentResource(owner)));
+      await assertFails(getDocs(recentResource(otherTeacher)));
+      await assertFails(getDocs(collection(teacher, `${classPath}/personalResourceAssignments`)));
       await assertFails(getDocs(collection(teacher, tasks)));
       const byClass = db => query(collection(db, tasks), where('scope', '==', scope));
       assert.equal((await assertSucceeds(getDocs(byClass(teacher)))).size, 1);

@@ -19,7 +19,7 @@ Los tamaños disponibles proceden de las clases existentes. La vista previa del 
 
 Durante las fechas de una campaña vigente, la promoción se muestra seleccionada por defecto. El visitante puede desactivarla y volver a activarla.
 
-Con la promoción seleccionada se ofrecen los horarios y modalidades incluidos en ella, con su descuento, condiciones y enlace de campaña. Al desactivarla se recuperan todos los horarios con sus precios, fechas, condiciones y enlaces habituales. Al finalizar la campaña desaparece el selector, salvo que haya otra campaña vigente.
+«Ver precios con promoción» conserva todos los horarios disponibles y destaca cuáles tienen oferta. Sede e instrumento muestran «Hay oferta» cuando queda al menos un turno elegible. El selector de horarios muestra la tarifa habitual tachada y la promocional en rojo. Las modalidades incluidas llevan al enlace de campaña y las demás conservan su propio enlace y condiciones. Al desactivar la promoción se muestran las tarifas habituales, y la selección se conserva si sigue disponible. El interruptor desaparece al finalizar la campaña, salvo que haya otra vigente.
 
 El interesado puede copiar el resumen de su selección y pegarlo en el formulario de reserva. Incluye el turno, instrumento, sede, precio habitual, descuento, precio final, duración y condiciones breves. Las condiciones completas siguen visibles en la web.
 

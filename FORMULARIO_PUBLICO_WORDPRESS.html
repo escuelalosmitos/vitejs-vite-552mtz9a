@@ -100,6 +100,16 @@
   #form-container .campaign-accept input{ width:20px; height:20px; flex-shrink:0; }
   #form-container .promotion-toggle{ display:flex; align-items:center; gap:12px; color:#fff; font-size:15px; line-height:1.4; }
   #form-container .promotion-toggle input{ width:24px; height:24px; flex-shrink:0; accent-color:#0ea5e9; cursor:pointer; }
+  #form-container option[data-promotion]{ color:#b91c1c; }
+  #form-container #promotion-turn-picker{ margin-bottom:8px; }
+  #form-container #promotion-turn-picker summary{ padding:12px; border:1px solid #d1d5db; border-radius:12px; font-size:14px; cursor:pointer; }
+  #form-container #promotion-turn-picker[hidden]{ display:none; }
+  #form-container #promotion-turn-options{ display:grid; gap:4px; padding:6px; border:1px solid #d1d5db; border-radius:12px; max-height:320px; overflow:auto; }
+  #form-container .turn-option{ display:grid; gap:3px; margin:0; text-align:left; color:var(--mitos-ink); background:#f6f8fb; }
+  #form-container .turn-option:focus-visible, #form-container #promotion-turn-picker summary:focus-visible{ outline:2px solid #0369a1; outline-offset:2px; }
+  #form-container .turn-option small{ font-weight:600; }
+  #form-container .turn-promotion{ color:#b91c1c; }
+  #form-container .turn-promotion del{ color:#475569; }
 </style>
 
 <div id="form-container" role="region" aria-labelledby="plazas-title">
@@ -108,8 +118,8 @@
 
   <div id="campaign-banner" style="display:none;" aria-live="polite">
     <strong id="campaign-title"></strong><p id="campaign-subtitle"></p>
-    <label class="promotion-toggle"><input type="checkbox" role="switch" id="use-promotion">Quiero acogerme a esta promoción</label>
-    <p id="promotion-choice-help" aria-live="polite">Aprovecha esta oferta en los horarios incluidos. Con la promoción activada verás los turnos acogidos a ella. Desactívala para descubrir todos los horarios con sus condiciones habituales.</p>
+    <label class="promotion-toggle"><input type="checkbox" role="switch" id="use-promotion">Ver precios con promoción</label>
+    <p id="promotion-choice-help" aria-live="polite">Los turnos con descuento se destacan junto al resto de horarios.</p>
     <details><summary>Consulta las condiciones de la promoción</summary><p id="campaign-conditions"></p></details>
     <p>El descuento se aplica únicamente a los turnos y modalidades incluidos.</p>
   </div>
@@ -123,9 +133,13 @@
   <select id="instrumento" disabled><option value="">-- Selecciona --</option></select>
   <p id="shared-instrument-note" class="helper" style="display:none;" aria-live="polite"></p>
 
-  <label for="horario">3. Elige horario</label>
+  <label for="horario" id="schedule-label">3. Elige horario</label>
   <select id="horario" disabled><option value="">-- Selecciona --</option></select>
-  <p id="promotion-empty-turns" class="helper" role="status" style="display:none;">No hay horarios incluidos en esta promoción para tu selección. Desactiva la promoción para consultar todos los turnos disponibles.</p>
+  <details id="promotion-turn-picker" hidden>
+    <summary id="promotion-turn-summary" aria-labelledby="schedule-label promotion-turn-text"><span id="promotion-turn-text">Selecciona un horario</span></summary>
+    <div id="promotion-turn-options" role="group" aria-labelledby="schedule-label"></div>
+  </details>
+  <p id="promotion-empty-turns" class="helper" role="status" style="display:none;">En esta selección, los turnos tienen su tarifa habitual.</p>
   <p id="shared-selection-status" class="helper" role="status"></p>
 
   <div id="summaryCard" class="summary-card" style="display:none;" aria-live="polite">
@@ -441,12 +455,107 @@
     return `${promo.active(campaigns)?.id || ''}|${document.getElementById('use-promotion').checked}`;
   }
 
-  function turnIncludedInPromotion(fila, instrument){
-    const campaign = promo.active(campaigns);
-    if (!campaign || !document.getElementById('use-promotion').checked) return true;
-    return promo.matches(campaign, fila, instrument, 'group')
-      || (allowsPrivateOpening(fila) && promo.matches(campaign, fila, instrument, 'private'));
+  function showPromotionPrices(){
+    return Boolean(promo.active(campaigns) && document.getElementById('use-promotion').checked);
   }
+
+  function promotionalTurnQuotes(fila, instrument){
+    if (!showPromotionPrices()) return [];
+    return (allowsPrivateOpening(fila) ? ['group', 'private'] : ['group'])
+      .map(mode => ({ mode, ...promo.quote(campaigns, fila, instrument, mode) }))
+      .filter(offer => offer.eligible);
+  }
+
+  function markPromotionOptions(){
+    const show = showPromotionPrices();
+    const hasOffer = (center, instrument) => show && horariosDisponibles(center, instrument)
+      .some(turn => promotionalTurnQuotes(turn, instrument).some(offer => offer.baseCents !== null));
+    const centerSelect = document.getElementById('escuela');
+    const mark = (option, promoAvailable) => {
+      option.textContent = promoAvailable ? `🔴 ${option.value} · Hay oferta` : option.value;
+      if (promoAvailable) option.dataset.promotion = 'true';
+      else delete option.dataset.promotion;
+    };
+    for (const option of centerSelect.options) {
+      if (option.value) mark(option, show && instrumentosDisponibles(option.value).some(instrument => hasOffer(option.value, instrument)));
+    }
+    for (const option of document.getElementById('instrumento').options) {
+      if (option.value) mark(option, hasOffer(centerSelect.value, option.value));
+    }
+  }
+
+  function renderPromotionTurnPicker(rows, instrument){
+    const select = document.getElementById('horario');
+    const picker = document.getElementById('promotion-turn-picker');
+    const summary = document.getElementById('promotion-turn-summary');
+    const list = document.getElementById('promotion-turn-options');
+    const show = showPromotionPrices() && rows.length > 0;
+    picker.hidden = !show;
+    select.hidden = show;
+    picker.open = false;
+    list.innerHTML = '';
+    document.getElementById('promotion-turn-text').textContent = 'Selecciona un horario';
+    if (!show) return;
+
+    const buttons = [];
+    for (const turn of rows) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'turn-option';
+      const heading = document.createElement('span');
+      heading.textContent = `${turn.horario} · ${turn.maxCap === 1 ? 'Particular' : `Grupo de ${turn.maxCap}`} · ${turn.plazas} ${turn.plazas === 1 ? 'plaza libre' : 'plazas libres'}`;
+      button.appendChild(heading);
+      if (turn.inicio) {
+        const start = document.createElement('small');
+        start.textContent = `Inicio previsto ${fmtDateShort(turn.inicio)}`;
+        button.appendChild(start);
+      }
+      const offers = promotionalTurnQuotes(turn, instrument);
+      for (const offer of offers) {
+        const detail = document.createElement('small');
+        detail.className = 'turn-promotion';
+        const description = offer.mode === 'private' ? 'En promoción · Apertura particular' : 'En promoción';
+        if (offer.baseCents === null) {
+          detail.textContent = `${description} · Precio por confirmar`;
+        } else {
+          const usual = document.createElement('del');
+          usual.textContent = offer.baseLabel;
+          detail.textContent = `${description} · `;
+          detail.appendChild(usual);
+          const discounted = document.createElement('strong');
+          discounted.textContent = ` ${offer.displayLabel}`;
+          detail.appendChild(discounted);
+        }
+        button.appendChild(detail);
+      }
+      if (!offers.length && turn.precio) {
+        const standard = document.createElement('small');
+        standard.textContent = turn.precio;
+        button.appendChild(standard);
+      }
+      const index = buttons.length;
+      button.addEventListener('keydown', event => {
+        const indexByKey = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: buttons.length - 1 };
+        if (!Object.hasOwn(indexByKey, event.key)) return;
+        event.preventDefault();
+        buttons[Math.max(0, Math.min(buttons.length - 1, indexByKey[event.key]))]?.focus();
+      });
+      button.addEventListener('click', () => {
+        select.value = turn.selectionId;
+        select.dispatchEvent(new Event('change'));
+        picker.open = false;
+        summary.focus();
+      });
+      buttons.push(button);
+      list.appendChild(button);
+    }
+  }
+
+  document.getElementById('promotion-turn-picker').addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    document.getElementById('promotion-turn-picker').open = false;
+    document.getElementById('promotion-turn-summary').focus();
+  });
 
   function refreshPromotionChoices(){
     const selected = document.getElementById('horario').value;
@@ -487,9 +596,6 @@
 
   function renderCampaignSelection(fila, instrument, offer){
     renderCampaignBanner();
-    document.getElementById('promotion-choice-help').textContent = document.getElementById('use-promotion').checked
-      ? 'Aprovecha esta oferta en los horarios incluidos. Con la promoción activada verás los turnos acogidos a ella. Desactívala para descubrir todos los horarios con sus condiciones habituales.'
-      : 'Estás viendo todos los horarios disponibles con sus precios y condiciones habituales. Activa la promoción para consultar los turnos incluidos en la oferta.';
     if (!offer.eligible) { resetCampaignSelection(); return; }
     const campaign = offer.campaign;
     lastRenderedCampaignId = campaign.id;
@@ -685,10 +791,7 @@
       }
     }
     if (shared && !restored){
-      const outsidePromotion = horariosDisponibles(shared.escuela, shared.instrumento).some(row => row.selectionId === shared.selectionId);
-      document.getElementById('shared-selection-status').textContent = outsidePromotion
-        ? 'Este turno está disponible con la tarifa habitual. Desactiva la promoción para verlo.'
-        : 'El turno de este enlace ya no está disponible. Puedes elegir otro horario.';
+      document.getElementById('shared-selection-status').textContent = 'El turno de este enlace ya no está disponible. Puedes elegir otro horario.';
     }
   }
 
@@ -700,6 +803,8 @@
     const selHor = document.getElementById("horario");
     selHor.innerHTML = "<option value=''>-- Selecciona --</option>";
     selHor.disabled = true;
+    renderPromotionTurnPicker([], '');
+    markPromotionOptions();
     document.getElementById("continuar").disabled = true;
     document.getElementById("summaryCard").style.display = "none";
     document.getElementById("opening-choice").style.display = "none";
@@ -741,6 +846,8 @@
     const selHor = document.getElementById("horario");
     selHor.innerHTML = "<option value=''>-- Selecciona --</option>";
     if (!escuelaSel || !instSel){
+      renderPromotionTurnPicker([], '');
+      markPromotionOptions();
       selHor.disabled = true;
       document.getElementById("continuar").disabled = true;
       document.getElementById("summaryCard").style.display = "none";
@@ -748,8 +855,9 @@
       return;
     }
 
-    const lista = horariosDisponibles(escuelaSel, instSel).filter(fila => turnIncludedInPromotion(fila, instSel));
-    document.getElementById('promotion-empty-turns').style.display = !lista.length && promo.active(campaigns) && document.getElementById('use-promotion').checked ? 'block' : 'none';
+    const lista = horariosDisponibles(escuelaSel, instSel);
+    document.getElementById('promotion-empty-turns').style.display = lista.length && showPromotionPrices()
+      && !lista.some(fila => promotionalTurnQuotes(fila, instSel).length) ? 'block' : 'none';
     updateSharedInstrumentNote(instSel, isSharedInstrument(instSel) && lista.some(isSharedGuitarTurn));
     lista.forEach(d=>{
       const o=document.createElement('option');
@@ -759,6 +867,8 @@
       selHor.appendChild(o);
     });
     selHor.disabled = lista.length === 0;
+    renderPromotionTurnPicker(lista, instSel);
+    markPromotionOptions();
 
     document.getElementById("continuar").disabled = true;
     document.getElementById("summaryCard").style.display = "none";
@@ -802,6 +912,7 @@
     const badges = document.getElementById("summaryBadges");
     const choice = document.getElementById("opening-choice");
     const continueButton = document.getElementById("continuar");
+    document.getElementById('promotion-turn-text').textContent = fila?.horario || 'Selecciona un horario';
 
     if (!fila){
       resetCampaignSelection();
@@ -814,14 +925,8 @@
 
     const canOpenPrivately = allowsPrivateOpening(fila);
     if (!canOpenPrivately) selectedOpeningMode = 'wait';
-    const restrictPromotion = Boolean(promo.active(campaigns) && document.getElementById('use-promotion').checked);
-    if (canOpenPrivately && restrictPromotion){
-      if (!promotionQuote(fila, 'group').eligible) selectedOpeningMode = 'private';
-      else if (!promotionQuote(fila, 'private').eligible) selectedOpeningMode = 'wait';
-    }
     choice.style.display = canOpenPrivately ? 'block' : 'none';
     choice.querySelectorAll('[data-opening-mode]').forEach(button => {
-      button.hidden = restrictPromotion && !promotionQuote(fila, button.dataset.openingMode === 'private' ? 'private' : 'group').eligible;
       button.classList.toggle('selected', button.dataset.openingMode === selectedOpeningMode);
     });
 
@@ -910,7 +1015,8 @@
     document.getElementById('share-copy-status').textContent = '';
     document.getElementById('shared-selection-link').style.display = 'none';
     const fila = datos.find(d => d.selectionId === e.target.value);
-    if (!allowsPrivateOpening(fila)) selectedOpeningMode = 'wait';
+    selectedOpeningMode = allowsPrivateOpening(fila) && !promotionQuote(fila, 'group').eligible && promotionQuote(fila, 'private').eligible
+      ? 'private' : 'wait';
     renderSelectedClass(fila);
   });
 
@@ -970,8 +1076,8 @@
     promotionOptOut = !document.getElementById('use-promotion').checked;
     refreshPromotionChoices();
     document.getElementById('promotion-choice-help').textContent = document.getElementById('use-promotion').checked
-      ? 'Aprovecha esta oferta en los horarios incluidos. Con la promoción activada verás los turnos acogidos a ella. Desactívala para descubrir todos los horarios con sus condiciones habituales.'
-      : 'Estás viendo todos los horarios disponibles con sus precios y condiciones habituales. Activa la promoción para consultar los turnos incluidos en la oferta.';
+      ? 'Los turnos con descuento se destacan junto al resto de horarios.'
+      : 'Estás viendo las tarifas habituales de todos los turnos.';
   });
   document.getElementById('campaign-accept').addEventListener('change', () => {
     const fila = datos.find(d => d.selectionId === document.getElementById('horario').value);

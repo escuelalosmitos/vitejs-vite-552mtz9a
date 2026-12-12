@@ -199,7 +199,10 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
         fileId, resourceType: file?.mimeType || '', externalUrl: fileId ? '' : url?.href || '', audience: 'class',
         ...(file?.proof && { driveProof: file.proof })
       };
-      transaction.create(markerPath, { fingerprint, count: String(recipients.length) });
+      transaction.create(markerPath, {
+        fingerprint, count: String(recipients.length),
+        ...(schoolAssignments && rawUrl && { assignedAt: entry.createdAt })
+      });
       for (const id of recipients) transaction.create(`${entriesPath(id, instrument)}/${requestId}`, entry);
       return reply({ count: recipients.length }, 201);
     });

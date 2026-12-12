@@ -22,6 +22,7 @@ import ServicesAdmin from './ServicesAdmin';
 import PublicEnrollmentView from './PublicEnrollmentView.jsx';
 import { publishWebAvailability, saveCenterAvailability, saveClassWebSettings } from './publicAvailabilityStore.js';
 import PersonalMessageComposer from './PersonalMessageComposer.jsx';
+import AvoidedCompanyCostCard from './AvoidedCompanyCostCard.jsx';
 import AdminStudentCommunication from './AdminStudentCommunication.jsx';
 import EnrollmentPromotionsAdmin from './EnrollmentPromotionsAdmin.jsx';
 import { enrollmentPromotions } from './enrollmentPromotions.js';
@@ -2388,6 +2389,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
   const [savingNewClass, setSavingNewClass] = useState(false);
   const [payrollAdjustModal, setPayrollAdjustModal] = useState(null);
   const [inboxSection, setInboxSection] = useState('gestiones');
+  const [teacherHistoryLimit, setTeacherHistoryLimit] = useState(12);
   const [teacherTaskInboxFilter, setTeacherTaskInboxFilter] = useState('todas');
   const [gestionPendingFilter, setGestionPendingFilter] = useState('todas');
   const [gestionSearchTerm, setGestionSearchTerm] = useState('');
@@ -2434,6 +2436,8 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
   const [informeSubTab, setInformeSubTab] = useState('resumen'); // 'resumen', 'sedes', 'instrumentos', 'profesores', 'semaforo'
   const [biProjectionMode, setBiProjectionMode] = useState('actual'); // 'actual' o 'proyeccion'
   const [biMonthlySnapshots, setBiMonthlySnapshots] = useState([]);
+  const [biSnapshotsStatus, setBiSnapshotsStatus] = useState('loading');
+  const [avoidedAdjustments, setAvoidedAdjustments] = useState({ month: '', rows: [], status: 'loading' });
   const [selectedBiHistoryMonth, setSelectedBiHistoryMonth] = useState('');
   const biSnapshotSaveRef = useRef('');
 
@@ -2838,7 +2842,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       applySnapshot: snap => setBiMonthlySnapshots(snap.docs
         .map(d => ({ id: d.id, ...d.data() }))
         .sort((a, b) => String(b.month || b.id || '').localeCompare(String(a.month || a.id || '')))),
-      onStatus: () => {}
+      onStatus: setBiSnapshotsStatus
     });
   }, [activatedDataAreas.informes, appId, db, deferredRetryVersion]);
 
@@ -4833,6 +4837,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
 
       clasesRentabilidad.push({
         id: c.id,
+        refPath: c.refPath || '',
         subject: c.subject,
         teacher: officialTeacher,
         sede: sedeKey,
@@ -5034,7 +5039,9 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
 
   const currentMonthAvoidedCompanyCost = useMemo(() => {
     const month = String(currentMonthStartStr || '').slice(0, 7);
-    const companyHourlyCost = Math.max(0, Number(settings.costeEmpresa) || 0);
+    const savedRate = biMonthlySnapshots.find(snapshot => (snapshot.month || snapshot.id) === month)?.avoidedCompanyCost?.companyHourlyCost;
+    const companyHourlyCost = typeof savedRate === 'number' && Number.isFinite(savedRate) && savedRate >= 0
+      ? savedRate : Math.max(0, Number(settings.costeEmpresa) || 0);
     const records = uniqueAttendanceRecords.filter(record => (
       String(record.date || '').startsWith(month)
       && (record.isRenounced === true || record.isNonComputable === true)
@@ -5047,7 +5054,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       return acc;
     }, {});
     return { records: records.length, hours, amount: hours * companyHourlyCost, companyHourlyCost, byReason };
-  }, [uniqueAttendanceRecords, currentMonthStartStr, settings.costeEmpresa]);
+  }, [uniqueAttendanceRecords, currentMonthStartStr, settings.costeEmpresa, biMonthlySnapshots]);
 
   const selectedBiSnapshot = biMonthlySnapshots.find(snapshot => snapshot.month === selectedBiHistoryMonth || snapshot.id === selectedBiHistoryMonth) || null;
 
@@ -5056,16 +5063,47 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     : biProjectionMode === 'proyeccion'
       ? projectedBusinessIntelligence
       : currentBusinessIntelligence;
-  const displayedAvoidedCompanyCost = biProjectionMode === 'historico'
+  const baseAvoidedCompanyCost = biProjectionMode === 'historico'
     ? (selectedBiSnapshot?.avoidedCompanyCost || { records: 0, hours: 0, amount: 0, companyHourlyCost: Number(settings.costeEmpresa) || 0, byReason: {} })
     : currentMonthAvoidedCompanyCost;
+  const avoidedAdjustmentMonth = biProjectionMode === 'proyeccion' ? ''
+    : biProjectionMode === 'historico' ? selectedBiSnapshot?.month || selectedBiSnapshot?.id || ''
+      : String(currentMonthStartStr || '').slice(0, 7);
+  const visibleAvoidedAdjustments = avoidedAdjustments.month === avoidedAdjustmentMonth ? avoidedAdjustments.rows : [];
+  const avoidedAdjustmentStatus = biSnapshotsStatus === 'error' ? 'error'
+    : avoidedAdjustments.month === avoidedAdjustmentMonth && biSnapshotsStatus === 'ready'
+      ? avoidedAdjustments.status : 'loading';
+  const automaticHours = Number(baseAvoidedCompanyCost.hours) || 0;
+  const adjustmentHours = visibleAvoidedAdjustments.reduce((sum, item) => sum + item.minutes, 0) / 60;
+  const displayedAvoidedCompanyCost = {
+    ...baseAvoidedCompanyCost, automaticHours, adjustmentHours,
+    hours: automaticHours + adjustmentHours,
+    amount: (Number(baseAvoidedCompanyCost.amount) || 0) + adjustmentHours * (Number(baseAvoidedCompanyCost.companyHourlyCost) || 0)
+  };
   const biPeriodLabel = (() => {
     const date = parseLocalDateString(businessIntelligence.periodStart);
     return date ? date.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' }) : '';
   })();
 
   useEffect(() => {
-    if (activeTab !== 'informes' || !currentBusinessIntelligence?.periodStart) return;
+    if (activeTab !== 'informes' || !/^\d{4}-\d{2}$/.test(avoidedAdjustmentMonth)) return undefined;
+    const month = avoidedAdjustmentMonth;
+    setAvoidedAdjustments({ month, rows: [], status: 'loading' });
+    return subscribeVerifiedAdminSnapshot({
+      reference: collection(db, 'artifacts', appId, 'biMonthlySnapshots', month, 'avoidedCostAdjustments'),
+      label: 'los ajustes de coste evitado del mes',
+      applySnapshot: snapshot => {
+        const rows = snapshot.docs.map(item => ({ id: item.id, ...item.data() }))
+          .filter(item => Number.isSafeInteger(item.minutes) && item.minutes !== 0)
+          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        setAvoidedAdjustments(previous => previous.month === month ? { ...previous, rows } : previous);
+      },
+      onStatus: status => setAvoidedAdjustments(previous => previous.month === month ? { ...previous, status } : previous)
+    });
+  }, [activeTab, avoidedAdjustmentMonth, appId, db, deferredRetryVersion]);
+
+  useEffect(() => {
+    if (activeTab !== 'informes' || biSnapshotsStatus !== 'ready' || !currentBusinessIntelligence?.periodStart) return;
     const month = String(currentBusinessIntelligence.periodStart).slice(0, 7);
     const signature = JSON.stringify({
       month,
@@ -5075,18 +5113,25 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     if (biSnapshotSaveRef.current === signature) return;
     biSnapshotSaveRef.current = signature;
     const serializableBusinessIntelligence = JSON.parse(JSON.stringify(currentBusinessIntelligence));
-    setDoc(doc(db, 'artifacts', appId, 'biMonthlySnapshots', month), {
-      month,
-      businessIntelligence: serializableBusinessIntelligence,
-      avoidedCompanyCost: currentMonthAvoidedCompanyCost,
-      source: 'from_activation_forward',
-      updatedAt: new Date().toISOString(),
-      updatedBy: user?.email || 'admin'
-    }, { merge: true }).catch(error => {
+    const monthRef = doc(db, 'artifacts', appId, 'biMonthlySnapshots', month);
+    runTransaction(db, async transaction => {
+      const saved = await transaction.get(monthRef);
+      const savedRate = saved.data()?.avoidedCompanyCost?.companyHourlyCost;
+      const companyHourlyCost = typeof savedRate === 'number' && Number.isFinite(savedRate) && savedRate >= 0
+        ? savedRate : currentMonthAvoidedCompanyCost.companyHourlyCost;
+      transaction.set(monthRef, {
+        month,
+        businessIntelligence: serializableBusinessIntelligence,
+        avoidedCompanyCost: { ...currentMonthAvoidedCompanyCost, companyHourlyCost, amount: currentMonthAvoidedCompanyCost.hours * companyHourlyCost },
+        source: 'from_activation_forward',
+        updatedAt: new Date().toISOString(),
+        updatedBy: user?.email || 'admin'
+      }, { merge: true });
+    }).catch(error => {
       biSnapshotSaveRef.current = '';
       console.warn('No se pudo guardar la foto mensual de BI:', error);
     });
-  }, [activeTab, appId, db, user?.email, currentBusinessIntelligence, currentMonthAvoidedCompanyCost]);
+  }, [activeTab, appId, db, user?.email, currentBusinessIntelligence, currentMonthAvoidedCompanyCost, biSnapshotsStatus]);
 
   const ticketStatsByStudent = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
@@ -9476,7 +9521,9 @@ Coordinación Los Mitos.`
       `Impagos incluidos como plaza activa/riesgo: ${businessIntelligence.totalImpagos || 0}`,
       `Ingresos totales estimados: ${money(businessIntelligence.totalIngresos)}`,
       `Coste profesores previsto: ${money(businessIntelligence.costeTotalProfesores)} (solo clases operativas)`,
-      ...(biProjectionMode !== 'proyeccion' ? [`Coste empresarial evitado por horas no liquidables: ${money(displayedAvoidedCompanyCost.amount)} (${Number(displayedAvoidedCompanyCost.hours || 0).toFixed(1)} h · ${displayedAvoidedCompanyCost.records || 0} registros · coste empresa ${money(displayedAvoidedCompanyCost.companyHourlyCost)}/h)`] : []),
+      ...(biProjectionMode !== 'proyeccion' ? [avoidedAdjustmentStatus === 'ready'
+        ? `Coste empresarial evitado: ${money(displayedAvoidedCompanyCost.amount)} (${automaticHours.toFixed(2)} h automáticas · ${adjustmentHours > 0 ? '+' : ''}${adjustmentHours.toFixed(2)} h de ajustes · ${displayedAvoidedCompanyCost.hours.toFixed(2)} h netas · coste empresa ${money(displayedAvoidedCompanyCost.companyHourlyCost)}/h)`
+        : 'Coste empresarial evitado: ajustes del mes pendientes de comprobar.'] : []),
       `Clases operativas: ${businessIntelligence.totalClasesOperativas || 0} · Hibernadas/no computables: ${businessIntelligence.totalClasesHibernadas || 0}`,
       `Horas semanales computables: ${(businessIntelligence.totalHorasSemanalesOperativas || 0).toFixed(1)} · Hibernadas no computadas: ${(businessIntelligence.totalHorasSemanalesHibernadas || 0).toFixed(1)}`,
       `Gastos fijos: ${money(businessIntelligence.totalFijos)}`,
@@ -10138,6 +10185,11 @@ Coordinación Los Mitos.`
 
 
   const handleGenerateSocialText = (mode = 'started') => {
+    const groupsWithNegativeMargin = mode === 'negative'
+      ? new Set(currentBusinessIntelligence.clasesRentabilidad
+          .filter(clase => clase.isClassOperative && clase.beneficio < -0.005)
+          .map(clase => buildPublicClassSelectionId(clase.refPath || clase.id)))
+      : null;
     const startedClassIds = new Set(recurringClassesOnly
       .filter(clase => getCommercialSeatDataForClass(clase).students.some(student => (
         !student.isMaintenance && !student.isPendingStart && !student.isFutureStart
@@ -10148,7 +10200,9 @@ Coordinación Los Mitos.`
       const started = startedClassIds.has(offer.selectionId) && !offer.autoAdvanceStartDate
         && (!hasOpeningDate || offer.inicio <= todayStr);
       const future = !startedClassIds.has(offer.selectionId) && hasOpeningDate && offer.inicio >= todayStr;
-      const included = { started, future, both: started || future }[mode];
+      const included = { started, future, both: started || future,
+        negative: started && offer.maxCap > 1 && groupsWithNegativeMargin?.has(offer.selectionId)
+      }[mode];
       if (!included) return [];
       return [{ ...offer, socialStartDate: future
         ? getExpansionStartDate({ startDate: offer.inicio, dayOfWeek: offer.dayNum }, todayStr)
@@ -11277,6 +11331,11 @@ Coordinación Los Mitos.`
   const filteredTeacherRequests = pendingTeacherPanelTasks
     .filter(activeTeacherTaskInboxFilter.matcher)
     .filter(matchesTeacherRequestSearch);
+  const teacherTaskClosedAt = task => task.resolvedAt || task.completedAt || task.cancelledAt || task.updatedAt || task.createdAt || '';
+  const filteredTeacherHistory = inboxSection === 'profesores' ? resolvedTeacherRequests
+    .filter(activeTeacherTaskInboxFilter.matcher)
+    .filter(matchesTeacherRequestSearch)
+    .sort((a, b) => teacherTaskClosedAt(b).localeCompare(teacherTaskClosedAt(a))) : [];
   const filteredWorkshopRegistrations = workshopRegistrations.filter(matchesWorkshopRegistrationSearch);
   const filteredResolvedGestiones = resolvedGestiones.filter(matchesGestionSearch);
   const visibleResolvedGestiones = filteredResolvedGestiones;
@@ -13817,6 +13876,7 @@ ${valueOrDash(comments.privateNote)}`,
             <option value="started">Clases iniciadas con plazas libres</option>
             <option value="future">Clases hibernadas con inicio futuro</option>
             <option value="both">Ambas</option>
+            <option value="negative">Grupos con margen negativo y plazas libres</option>
           </select>
           
           <textarea 
@@ -15578,10 +15638,9 @@ ${startDateWarning}
                   <PieChart className="absolute -bottom-6 -right-6 w-32 h-32 text-zinc-800 opacity-50 pointer-events-none" />
                 </div>
 
-                {biProjectionMode !== 'proyeccion' && <div className="admin-bi-avoided bg-amber-50 border border-amber-200 p-6 rounded-3xl shadow-sm flex flex-col gap-3">
-                  <div><div className="flex items-center gap-2 text-amber-700"><Timer className="w-5 h-5"/><h3 className="text-xs font-black uppercase tracking-widest">Coste empresarial evitado</h3></div><p className="text-[11px] font-bold text-amber-800/80 mt-2">{biProjectionMode === 'historico' ? 'Importe guardado al registrar el mes.' : 'Horas no liquidables de los registros diarios, excluido Paco (socio), valoradas al coste empresa configurado.'}</p></div>
-                  <div><p className="text-4xl font-black text-amber-900 tracking-tighter">+{Number(displayedAvoidedCompanyCost.amount || 0).toLocaleString('es-ES', { maximumFractionDigits: 2 })}€</p><p className="text-[10px] font-black uppercase tracking-widest text-amber-700 mt-1">{Number(displayedAvoidedCompanyCost.hours || 0).toFixed(1)} h · {displayedAvoidedCompanyCost.records || 0} registros · {Number(displayedAvoidedCompanyCost.companyHourlyCost || 0).toFixed(2)} €/h</p></div>
-                </div>}
+                {biProjectionMode !== 'proyeccion' && <AvoidedCompanyCostCard key={avoidedAdjustmentMonth} db={db} appId={appId}
+                  email={user?.email} month={avoidedAdjustmentMonth} value={displayedAvoidedCompanyCost}
+                  adjustments={visibleAvoidedAdjustments} status={avoidedAdjustmentStatus}/>}
 
                 <div className="md:col-span-2 lg:col-span-4 bg-white border border-zinc-200 p-5 rounded-3xl shadow-sm grid admin-bi-counts gap-4">
                   <div><span className="block text-2xl font-black text-slate-900">{businessIntelligence.totalAlumnosActivosUnicos || 0}</span><span className="text-[9px] font-black uppercase tracking-widest text-zinc-400">Alumnos únicos activos</span></div>
@@ -16105,7 +16164,7 @@ ${startDateWarning}
               </div>
             )}
 
-            {filteredResolvedGestiones.length > 0 && (
+            {inboxSection !== 'profesores' && filteredResolvedGestiones.length > 0 && (
               <div className="mt-12 pt-8 border-t border-zinc-200">
                 <h3 className="text-lg font-black text-slate-800 uppercase tracking-tight mb-2 flex items-center gap-2">
                   <History className="w-5 h-5 text-zinc-400"/> Historial de Trámites (Cerrados)
@@ -16171,28 +16230,37 @@ ${startDateWarning}
                 )}
               </div>
             )}
-          {resolvedTeacherRequests.length > 0 && (
+          {inboxSection === 'profesores' && (
             <div className="mt-12 pt-8 border-t border-zinc-200">
               <h3 className="text-lg font-black text-slate-800 uppercase tracking-tight mb-4 flex items-center gap-2">
                 <Send className="w-5 h-5 text-zinc-400"/> Historial de tareas de profesores
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 opacity-80 hover:opacity-100 transition-opacity">
-                {resolvedTeacherRequests.slice(0, 12).map(task => (
+                {filteredTeacherHistory.length === 0 && <p className="text-sm text-zinc-500">No hay tareas cerradas de profesores para esta selección.</p>}
+                {filteredTeacherHistory.slice(0, teacherHistoryLimit).map(task => (
                   <div key={task.id} className="bg-white rounded-2xl border border-zinc-200 p-5 shadow-sm">
                     <div className="flex items-start justify-between gap-3 mb-2">
                       <div>
                         <h4 className="font-black text-slate-800 uppercase tracking-tight">{task.title}</h4>
                         <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest mt-1">{task.teacherName || 'Profesor'} · {isTeacherAdminAssignment(task) ? 'Encargo de coordinación' : getTeacherTaskRequestLabel(task.requestType)}</p>
+                        {teacherTaskClosedAt(task) && <p className="text-[10px] text-zinc-500 mt-1">Cierre · {formatSchoolTimestamp(teacherTaskClosedAt(task))}</p>}
                       </div>
                       <span className={`px-2 py-1 rounded-lg border text-[9px] font-black uppercase tracking-widest ${getTeacherTaskStatusStyle(task.status || 'resuelta')}`}>{getTeacherTaskStatusLabel(task.status || 'resuelta')}</span>
                     </div>
-                    <p className="text-xs font-medium text-zinc-500 whitespace-pre-wrap line-clamp-3">{task.description || 'Sin detalles.'}</p>
+                    <details className="text-xs font-medium text-zinc-600">
+                      <summary className="cursor-pointer font-bold">Ver detalle</summary>
+                      <p className="mt-2 whitespace-pre-wrap break-words">{task.description || 'Sin detalles.'}</p>
+                    </details>
                     {task.adminResponse && <p className="mt-3 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-xl p-3">Respuesta admin: {task.adminResponse}</p>}
                     {task.teacherResponse && <p className="mt-3 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-xl p-3">Respuesta profesor: {task.teacherResponse}</p>}
                     {task.rejectionReason && <p className="mt-3 text-xs font-bold text-red-700 bg-red-50 border border-red-100 rounded-xl p-3">Motivo rechazo: {task.rejectionReason}</p>}
                   </div>
                 ))}
               </div>
+              {filteredTeacherHistory.length > teacherHistoryLimit && (
+                <button type="button" className="mt-4 rounded-xl border border-zinc-200 px-4 py-2 text-sm font-bold"
+                  onClick={() => setTeacherHistoryLimit(limit => limit + 12)}>Ver más tareas cerradas</button>
+              )}
             </div>
           )}
           </div>

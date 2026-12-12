@@ -99,7 +99,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
         <label className="block text-sm font-bold">{allowAdd ? 'Enlace (opcional)' : 'Enlace al archivo restringido de Drive'}
           <input className={field} name="driveUrl" type="url" maxLength={allowAdd ? 2048 : 500}
             placeholder={allowAdd ? 'https://…' : 'Opcional si eliges un recurso de la clase'} />
-          {allowAdd && <span className="mt-1 block text-xs font-normal text-zinc-600">Para Drive, usa un archivo restringido de Recursos.</span>}
+          {allowAdd && <span className="mt-1 block text-xs font-normal text-zinc-600">Para Drive, usa un archivo restringido de Profesorado o de la carpeta de Recursos.</span>}
         </label>
         <div className="flex flex-wrap gap-2">
           <button type="submit" className={button} disabled={busy}>{allowAdd ? 'Guardar tarea' : 'Guardar anotación'}</button>

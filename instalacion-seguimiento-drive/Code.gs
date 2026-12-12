@@ -24,6 +24,12 @@ function doPost(event) {
     const reader = (settings.getProperty('DRIVE_READER') || '').toLowerCase();
     if (!owner || !reader || owner === reader) return reply('unavailable');
     const file = readItem(fileId);
+    const sharedDriveId = settings.getProperty('RESOURCES_SHARED_DRIVE');
+    if (sharedDriveId && file.driveId === sharedDriveId) {
+      if (file.trashed || !privateSharedFile(fileId)) return reply('sharing');
+      if (!VERSION_PATTERN.test(file.version) || readItem(fileId).version !== file.version) return reply('unavailable');
+      return reply('ok', { fileId, sharedDriveId, fileVersion: file.version, mimeType: file.mimeType });
+    }
     if (file.trashed || !file.parents?.includes(folderId)) return reply('folder');
     const folder = readItem(folderId);
     if (folder.trashed || folder.mimeType !== 'application/vnd.google-apps.folder' || folder.driveId) return reply('folder');
@@ -41,6 +47,25 @@ function doPost(event) {
 
 function readItem(id) {
   return Drive.Files.get(id, { fields: 'parents,trashed,mimeType,version,driveId,owners(emailAddress)', supportsAllDrives: true });
+}
+
+function privateSharedFile(id) {
+  let seen = false;
+  let pageToken;
+  do {
+    const page = Drive.Permissions.list(id, {
+      fields: 'nextPageToken,permissions(type,deleted,view)', supportsAllDrives: true,
+      includePermissionsForView: 'published', ...(pageToken && { pageToken })
+    });
+    if (!Array.isArray(page.permissions)) return false;
+    for (const permission of page.permissions) {
+      if (permission.deleted) continue;
+      if (permission.view || !['user', 'group'].includes(permission.type)) return false;
+      seen = true;
+    }
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return seen;
 }
 
 function privateItem(id, owner, reader) {

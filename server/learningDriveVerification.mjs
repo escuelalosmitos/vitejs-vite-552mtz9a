@@ -5,7 +5,8 @@ const identifier = /^[\w-]{1,128}$/;
 const version = /^[1-9]\d{0,29}$/;
 const validKey = value => typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value);
 const validFile = data => identifier.test(data?.fileId || '') && version.test(data?.fileVersion || '')
-  && version.test(data?.folderVersion || '') && typeof data?.mimeType === 'string';
+  && typeof data?.mimeType === 'string'
+  && (data.sharedDriveId === undefined ? version.test(data.folderVersion || '') : identifier.test(data.sharedDriveId));
 
 export function driveVerificationSettings(env) {
   const { LEARNING_DRIVE_VERIFIER_URL: url, LEARNING_DRIVE_VERIFIER_SECRET: secret,
@@ -15,7 +16,7 @@ export function driveVerificationSettings(env) {
   return { url, secret, sealKey };
 }
 
-export async function verifyDriveSharing(settings, fileId, fetchVerifier = fetch) {
+export async function verifyDriveSharing(settings, fileId, fetchVerifier = fetch, sharedDriveId) {
   if (!identifier.test(fileId)) throw new LearningError(400, 'Indica el enlace de un archivo de Google Drive.');
   const issuedAt = Date.now();
   const signature = createHmac('sha256', settings.secret).update(`${issuedAt}.${fileId}`).digest('hex');
@@ -29,10 +30,11 @@ export async function verifyDriveSharing(settings, fileId, fetchVerifier = fetch
   } catch { /* Treat an unavailable verifier as a retryable failure. */ }
   if (data?.status === 'folder') throw new LearningError(422, 'El archivo debe estar en la carpeta privada de Recursos.');
   if (data?.status === 'sharing') throw new LearningError(422, 'El archivo debe estar restringido y compartido con las cuentas autorizadas de la escuela.');
-  if (data?.status !== 'ok' || data.fileId !== fileId || !validFile(data)) {
+  if (data?.status !== 'ok' || data.fileId !== fileId || data.sharedDriveId !== sharedDriveId || !validFile(data)) {
     throw new LearningError(503, 'No se ha podido comprobar el acceso de Drive. Vuelve a intentarlo.');
   }
-  return { fileId, fileVersion: data.fileVersion, folderVersion: data.folderVersion, mimeType: data.mimeType };
+  const proof = { fileId, fileVersion: data.fileVersion, mimeType: data.mimeType };
+  return sharedDriveId ? { ...proof, sharedDriveId } : { ...proof, folderVersion: data.folderVersion };
 }
 
 const sealContext = (studentId, entry) => Buffer.from(JSON.stringify([studentId, entry.classPath, entry.id, entry.instrument]));

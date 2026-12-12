@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { inspectSharedDriveFile } from '../server/learningSharedDrive.mjs';
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -322,13 +323,16 @@ test('el propietario confirma carpeta y permisos sin modificar los archivos', as
   const folder = { version: '4', mimeType: 'application/vnd.google-apps.folder', owners: file.owners };
   const privateAcl = [{ type: 'user', role: 'owner', emailAddress: owner }, { type: 'user', role: 'reader', emailAddress: reader }];
   let sharing = privateAcl;
+  let sharingOnSecondPage = [];
   const script = readFileSync(new URL('../instalacion-seguimiento-drive/Code.gs', import.meta.url), 'utf8');
   const handler = runInNewContext(`${script}\ndoPost`, {
     PropertiesService: { getScriptProperties: () => ({ getProperty: key => properties[key] }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: text => ({ setMimeType: () => text }) },
     Utilities: { computeHmacSha256Signature: (value, key) => [...createHmac('sha256', key).update(value).digest()] },
     Drive: { Files: { get: id => id === 'recursos' ? folder : file },
-      Permissions: { list: id => ({ permissions: id === 'recursos' ? privateAcl : sharing }) } }
+      Permissions: { list: (id, opts) => id === 'recursos' ? { permissions: privateAcl }
+        : opts.pageToken ? { permissions: sharingOnSecondPage }
+          : { permissions: sharing, ...(sharingOnSecondPage.length && { nextPageToken: 'otra' }) } } }
   });
   const verifier = async (_url, request) => new Response(handler({ postData: { contents: request.body } }));
   const settings = { secret, url: 'https://script.google.com/macros/s/example/exec' };
@@ -340,6 +344,22 @@ test('el propietario confirma carpeta y permisos sin modificar los archivos', as
   file.parents = ['otra-carpeta'];
   await assert.rejects(verifyDriveSharing(settings, 'privado', verifier), /carpeta privada/);
   assert.equal(JSON.parse(handler({ postData: { contents: '{}' } })).status, 'denied');
+
+  properties.RESOURCES_SHARED_DRIVE = 'profesorado';
+  file.driveId = 'profesorado';
+  sharing = [{ type: 'user' }];
+  sharingOnSecondPage = [{ type: 'group' }];
+  assert.deepEqual(await verifyDriveSharing(settings, 'privado', verifier, 'profesorado'), {
+    fileId: 'privado', fileVersion: '2', sharedDriveId: 'profesorado', mimeType: 'image/png'
+  });
+  await assert.rejects(verifyDriveSharing(settings, 'privado', verifier, 'otra-unidad'), { status: 503 });
+  for (const permission of [{ type: 'anyone' }, { type: 'domain' }, { type: 'user', view: 'published' }]) {
+    sharingOnSecondPage = [permission];
+    await assert.rejects(verifyDriveSharing(settings, 'privado', verifier, 'profesorado'), { status: 422 });
+  }
+  sharing = [];
+  sharingOnSecondPage = [];
+  await assert.rejects(verifyDriveSharing(settings, 'privado', verifier, 'profesorado'), { status: 422 });
 });
 
 test('Añadir recurso guarda de forma atómica solo para los destinatarios vigentes de la clase piloto', async () => {
@@ -704,7 +724,7 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
     files: [{ id: 'piloto', fileId: 'original-privado', mimeType: 'application/pdf' }] }));
   const schoolImport = readSchoolImport(JSON.stringify([{ id: 'copia', fileId: 'protegida', mimeType: 'application/pdf' }]));
   const read = async path => rows.get(path) || null;
-  const proof = { fileId: 'archivo-nuevo', mimeType: 'application/pdf', folderVersion: '1', fileVersion: '2' };
+  const proof = { fileId: 'archivo-nuevo', mimeType: 'application/pdf', sharedDriveId: 'profesorado', fileVersion: '2' };
   const opts = {
     schoolFollowup: true, schoolAssignments: true, schoolImport, sealKey: 'b'.repeat(64),
     queryTasks: async (studentId, field, value) => [...rows].filter(([path, data]) =>
@@ -723,7 +743,11 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
     verifyToken: async name => ({ uid: name, email: teachers[name] || students[name][1] }),
     drive: {
       async verifyNew(id) { assert.equal(id, proof.fileId); return { mimeType: proof.mimeType, proof }; },
-      async check(id) { assert.ok(['protegida', proof.fileId].includes(id)); return { mimeType: 'application/pdf' }; },
+      async check(id, storedProof) {
+        assert.ok(['protegida', proof.fileId].includes(id));
+        if (id === proof.fileId) assert.deepEqual(storedProof, proof);
+        return { mimeType: 'application/pdf' };
+      },
       async open() { return new Response('%PDF-1.7'); }
     }
   })(new Request(`https://example.test/api/seguimiento${method === 'GET' ? `?${new URLSearchParams(values)}` : ''}`, {
@@ -762,8 +786,26 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
   assert.deepEqual(classData.resources, [legacyResource]);
   assert.equal(legacy.archivedAt, '');
   const media = { studentId: 'alumno', subject: 'Guitarra', entryId: personalId, enrollmentPath: transfer };
+  assert.equal((await send('school-pupil', { ...media, entryId: proof.fileId }, 'GET')).status, 403);
   assert.equal((await send('school-pupil', media, 'GET')).status, 200);
   assert.equal((await send('another-pupil', { ...media, studentId: 'otro' }, 'GET')).status, 403);
   student.globalStatus = 'baja';
   assert.equal((await send('school-pupil', media, 'GET')).status, 403);
+});
+test('Profesorado comprueba el identificador de la unidad del archivo real', async () => {
+  const driveId = 'profesorado';
+  const base = { driveId, parents: ['subcarpeta'], mimeType: 'application/pdf', version: '4', capabilities: { canDownload: true } };
+  const allowed = await inspectSharedDriveFile({
+    driveId, fileId: 'atajo', data: { driveId, mimeType: 'application/vnd.google-apps.shortcut', shortcutDetails: { targetId: 'pdf' } },
+    readMetadata: async id => { assert.equal(id, 'pdf'); return base; }
+  });
+  assert.equal(allowed.fileId, 'pdf');
+  const direct = data => inspectSharedDriveFile({ driveId, fileId: 'pdf', data });
+  await assert.rejects(direct({ ...base, driveId: 'otra-unidad' }), { status: 422 });
+  await assert.rejects(direct({ ...base, trashed: true }), { status: 422 });
+  await assert.rejects(direct({ ...base, capabilities: { canDownload: false } }), { status: 422 });
+  await assert.rejects(inspectSharedDriveFile({
+    driveId, fileId: 'atajo', data: { driveId, mimeType: 'application/vnd.google-apps.shortcut', shortcutDetails: { targetId: 'externo' } },
+    readMetadata: async () => ({ ...base, driveId: 'otra-unidad' })
+  }), { status: 422 });
 });

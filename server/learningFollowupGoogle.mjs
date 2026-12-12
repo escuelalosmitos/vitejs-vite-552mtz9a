@@ -3,6 +3,7 @@ import { ExternalAccountClient, OAuth2Client } from 'google-auth-library';
 import { createLearningHandler, LearningError } from './learningFollowup.mjs';
 import { migrationStore, readClassMigration, readSchoolImport, readVerifiedDriveVersions } from './learningProductionMigration.mjs';
 import { driveVerificationSettings, verifyDriveSharing } from './learningDriveVerification.mjs';
+import { driveFileFields, inspectSharedDriveFile } from './learningSharedDrive.mjs';
 import { learningPilotClassPaths } from '../src/components/learningPilotScope.js';
 
 const appPath = 'artifacts/default-app-id';
@@ -264,6 +265,8 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   };
 
   const folder = env.LEARNING_DRIVE_FOLDER;
+  const sharedDriveId = env.LEARNING_DRIVE_SHARED_DRIVE_ID;
+  if (sharedDriveId !== undefined && !/^[\w-]{1,128}$/.test(sharedDriveId)) return null;
   const verification = migration ? driveVerificationSettings(env) : null;
   const schoolFollowup = Boolean(migration && env.VITE_LEARNING_SCHOOL_FOLLOWUP === 'true');
   const schoolImport = schoolFollowup && verification ? readSchoolImport(env.LEARNING_SCHOOL_IMPORT) : null;
@@ -283,17 +286,32 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     if (!response.ok) throw driveError('metadata', response.status);
     return response.json();
   }
-  const fileFields = 'parents,trashed,mimeType,version,capabilities(canDownload)';
+  const fileFields = driveFileFields;
   const folderFields = 'mimeType,trashed,version';
   const checkedVersions = new Map();
   function readableFile(data) {
-    const needsExport = exportAsPdf.has(data.mimeType);
     if (data.trashed || !data.parents?.includes(folder)) {
       throw new LearningError(422, 'El archivo debe estar en la carpeta privada de Recursos.');
     }
+    return readableContent(data);
+  }
+  function readableContent(data) {
+    const needsExport = exportAsPdf.has(data.mimeType);
     if (!data.capabilities?.canDownload) throw new LearningError(422, 'La cuenta técnica necesita permiso de lectura y descarga en Drive.');
     if (!needsExport && !allowedTypes.has(data.mimeType)) throw new LearningError(422, 'Este tipo de archivo todavía no es compatible.');
     return { mimeType: needsExport ? 'application/pdf' : data.mimeType, needsExport };
+  }
+  async function checkSharedFile(fileId, data, driveId) {
+    const source = await inspectSharedDriveFile({
+      fileId, data, driveId,
+      readMetadata: id => driveMetadata(id, fileFields)
+    });
+    if (!verification) throw driveError('shared-verifier-unavailable');
+    const proof = await verifyDriveSharing(verification, source.fileId, fetch, driveId);
+    if (proof.fileVersion !== source.data.version || proof.mimeType !== source.data.mimeType) {
+      throw new LearningError(409, 'El archivo de Profesorado cambió durante la comprobación. Vuelve a intentarlo.');
+    }
+    return { ...readableContent(source.data), fileId: source.fileId, proof };
   }
   async function checkCurrentSharing(id, data, parent) {
     const previous = checkedVersions.get(id);
@@ -309,15 +327,19 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
   const drive = {
     async verifyNew(fileId) {
       // Check reader access before recording any assignment.
-      const [data, parent] = await Promise.all([
-        driveMetadata(fileId, fileFields).catch(error => {
-          if (error.status === 422) throw new LearningError(422, 'Drive no permite abrir este archivo con la cuenta técnica. Comprueba que está en la carpeta privada de Recursos.');
-          throw error;
-        }), driveMetadata(folder, folderFields)
-      ]);
-      const file = readableFile(data);
-      const proof = await checkCurrentSharing(fileId, data, parent);
-      const sample = await this.open(fileId, 'bytes=0-31', undefined, file);
+      const data = await driveMetadata(fileId, fileFields).catch(error => {
+        if (error.status === 422) throw new LearningError(422, 'La cuenta técnica no puede abrir este archivo en Drive. Comprueba su ubicación y acceso.');
+        throw error;
+      });
+      let file;
+      if (sharedDriveId && data.driveId === sharedDriveId) {
+        file = await checkSharedFile(fileId, data, sharedDriveId);
+      } else {
+        file = readableFile(data);
+        const parent = await driveMetadata(folder, folderFields);
+        file.proof = await checkCurrentSharing(fileId, data, parent);
+      }
+      const sample = await this.open(file.fileId || fileId, 'bytes=0-31', undefined, file);
       if (!sample.ok) {
         await sample.body?.cancel();
         throw new LearningError(422, 'Drive no ha podido entregar el archivo en un formato que el portal pueda abrir.');
@@ -329,11 +351,17 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
       } finally {
         await reader?.cancel();
       }
-      return { ...file, proof };
+      return file;
     },
     async check(fileId, proof) {
       if (!folder || !identifier.test(folder)) throw new LearningError(503, 'El acceso a Drive todavía no está activado.');
       const data = await driveMetadata(fileId, fileFields);
+      if (proof?.sharedDriveId) {
+        if (!sharedDriveId || proof.sharedDriveId !== sharedDriveId || fileId !== proof.fileId) throw driveError('shared-drive-changed');
+        const file = await checkSharedFile(fileId, data, sharedDriveId);
+        if (file.fileId !== fileId) throw driveError('shared-file-changed');
+        return file;
+      }
       const file = readableFile(data);
 
       if (verifiedVersions || proof) {

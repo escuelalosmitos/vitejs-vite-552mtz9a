@@ -4502,7 +4502,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
               </label>
               <input value={resourceForm.url} onChange={e => setResourceForm({ ...resourceForm, url: e.target.value })} placeholder="https://drive.google.com/..." className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black" />
               {migrationResourceClass && usePersonalResource && (
-                <p className="mt-2 text-xs text-zinc-600">Para archivos de Drive, pega el enlace al archivo restringido de Recursos. El portal comprobará el acceso antes de añadirlo.</p>
+                <p className="mt-2 text-xs text-zinc-600">Para archivos de Drive, usa un archivo restringido de Profesorado o de la carpeta de Recursos. El portal comprobará el acceso al guardar.</p>
               )}
             </div>
 

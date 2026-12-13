@@ -130,6 +130,15 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
     return staff;
   }
 
+  async function currentGroupStudents(clase, ids, reader) {
+    const day = date();
+    return (await Promise.all(ids.map(async id => {
+      const student = await reader.get(studentPath(id));
+      return student && !['baja', 'impago'].includes(normalize(student.globalStatus)) && seatIsCurrent(clase, student, id, day)
+        ? { id, student } : null;
+    }))).filter(Boolean);
+  }
+
   async function assignResource(user, params) {
     const { classPath, requestId, targetScope, targetStudentIds = [] } = params;
     const title = String(params.title || '').trim();
@@ -183,12 +192,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       const enrolled = [...new Set((clase.studentIds || []).filter(validId))];
       if (targeted && selected.some(id => !enrolled.includes(id))) throw denied();
       const candidates = targeted ? selected : enrolled;
-      const day = date();
-      const students = await Promise.all(candidates.map(id => transaction.get(studentPath(id))));
-      const recipients = candidates.filter((id, index) => {
-        const student = students[index];
-        return student && !['baja', 'impago'].includes(normalize(student.globalStatus)) && seatIsCurrent(clase, student, id, day);
-      });
+      const recipients = await currentGroupStudents(clase, candidates, transaction);
       if (!recipients.length || recipients.length > 499 || (targeted && recipients.length !== selected.length)) {
         throw new LearningError(409, 'Revisa la selección. Los destinatarios deben tener una plaza vigente en esta clase.');
       }
@@ -203,8 +207,55 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
         fingerprint, count: String(recipients.length),
         ...(schoolAssignments && rawUrl && { assignedAt: entry.createdAt })
       });
-      for (const id of recipients) transaction.create(`${entriesPath(id, instrument)}/${requestId}`, entry);
+      for (const { id } of recipients) transaction.create(`${entriesPath(id, instrument)}/${requestId}`, entry);
       return reply({ count: recipients.length }, 201);
+    });
+  }
+
+  async function groupTasks(user, { action, classPath, entryId, targetStudentIds }) {
+    if (!schoolAssignments || pilotReadOnly || pilotStudentId) throw denied();
+    if (typeof classPath !== 'string' || !classPattern.test(classPath)) throw invalid();
+    const readClass = async reader => {
+      const clase = await reader.get(classPath);
+      await classTeacher(user, clase, reader);
+      if (!clase.subject || clase.date || clase.isRecurring === false) throw invalid();
+      return clase;
+    };
+
+    if (action === 'listGroupTasks') {
+      const clase = await readClass(store);
+      const ids = [...new Set((clase.studentIds || []).filter(validId))];
+      const seats = await currentGroupStudents(clase, ids, store);
+      const entriesByStudent = await Promise.all(seats.map(async ({ id }) => ({
+        id, entries: await store.classEntries(entriesPath(id, clase.subject), classPath)
+      })));
+      const groups = new Map();
+      for (const { id, entries } of entriesByStudent) {
+        for (const entry of entries) {
+          if (!groups.has(entry.id)) {
+            groups.set(entry.id, { id: entry.id, title: entry.title, createdAt: entry.createdAt, students: [] });
+          }
+          groups.get(entry.id).students.push({ id, archived: Boolean(entry.archivedAt) });
+        }
+      }
+      const tasks = [...groups.values()].filter(group => group.students.length > 1)
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || b.id.localeCompare(a.id));
+      return reply({ tasks });
+    }
+
+    if (!validEntryId(entryId) || !Array.isArray(targetStudentIds) || !targetStudentIds.length
+      || targetStudentIds.length > 499 || !targetStudentIds.every(validId)) throw invalid();
+    const ids = [...new Set(targetStudentIds)];
+    await classTeacher(user, await store.get(classPath));
+    const archivedAt = now().toISOString();
+    return store.transaction(async transaction => {
+      const clase = await readClass(transaction);
+      if (!ids.every(id => clase.studentIds?.includes(id))) throw denied();
+      const seats = await currentGroupStudents(clase, ids, transaction);
+      if (seats.length !== ids.length) throw denied();
+      await Promise.all(seats.map(({ id, student }) =>
+        transaction.setArchived(id, student, clase.subject, entryId, archivedAt, classPath)));
+      return reply({ count: seats.length });
     });
   }
 
@@ -290,9 +341,11 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       if (sessionRequested && !migrationClassPath) throw denied();
 
       const inPilotClass = migrationClasses.has(params.classPath);
+      const groupAction = params.action === 'listGroupTasks' || params.action === 'archiveGroupTask';
       const migrationWrite = (params.action === 'assignResource' || params.action === 'archive')
         && (schoolAssignments || (migrationAssignments && user.email === 'paco@escuelalosmitos.com' && inPilotClass));
-      if ((pilotReadOnly || migrationClassPath) && !media && !sessionRequested && params.action !== 'list' && !migrationWrite) throw denied();
+      if ((pilotReadOnly || migrationClassPath) && !media && !sessionRequested && params.action !== 'list'
+        && !migrationWrite && !groupAction) throw denied();
       if (migrationClassPath && (params.source === 'class'
         || (params.classPath && !inPilotClass && !(schoolFollowup && classPattern.test(params.classPath))))) throw denied();
       if (pilotStudentId) {
@@ -308,6 +361,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
         return await classMaterial(request, user, params, media);
       }
       if (!media && params.action === 'assignResource') return await assignResource(user, params);
+      if (!media && groupAction) return await groupTasks(user, params);
       const { studentId, classPath, subject, entryId, action } = params;
       if (!media && migrationWrite && action === 'archive') {
         if (!validId(studentId) || !validEntryId(entryId) || !classPattern.test(classPath || '') || typeof params.archived !== 'boolean') throw invalid();

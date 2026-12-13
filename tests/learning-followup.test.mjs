@@ -748,11 +748,16 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
     queryTasks: async (studentId, field, value) => [...rows].filter(([path, data]) =>
       path.startsWith(`${root}/students/${studentId}/learningTasks/`) && data[field] === value)
       .map(([, data]) => data),
-    inTransaction: operation => operation(read,
-      () => assert.fail('La ficha histórica se conserva'),
-      (path, data) => { assert.equal(rows.has(path), false); rows.set(path, data); },
-      () => assert.fail('El estado histórico se conserva'),
-      (path, data) => rows.set(path, { ...rows.get(path), ...data }))
+    inTransaction: async operation => {
+      const writes = new Map();
+      const response = await operation(read,
+        () => assert.fail('La ficha histórica se conserva'),
+        (path, data) => { assert.equal(rows.has(path), false); writes.set(path, data); },
+        () => assert.fail('El estado histórico se conserva'),
+        (path, data) => writes.set(path, { ...rows.get(path), ...data }));
+      for (const [path, data] of writes) rows.set(path, data);
+      return response;
+    }
   };
   const send = (uid, values, method = 'POST') => createLearningHandler({
     store: migrationStore(config, read, opts), migrationClassPath: before, migrationAssignments: true,
@@ -793,6 +798,35 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
   assert.deepEqual(new Set((await list('school-pupil', 'alumno')).entries.map(entry => entry.id)),
     new Set([personalId, classTaskId, legacy.id]));
   assert.deepEqual((await list('another-pupil', 'otro')).entries.map(entry => entry.id), [classTaskId]);
+
+  const listGroup = { action: 'listGroupTasks', classPath: active };
+  const archiveGroup = { action: 'archiveGroupTask', classPath: active, entryId: classTaskId, targetStudentIds: ['alumno'] };
+  assert.equal((await send('school-pupil', listGroup)).status, 403);
+  assert.equal((await send('unrelated', archiveGroup)).status, 403);
+  assert.equal((await send('teacher', { ...archiveGroup, classPath: transfer })).status, 403);
+  assert.equal((await send('teacher', { ...archiveGroup, entryId: personalId, targetStudentIds: ['alumno', 'otro'] })).status, 404);
+  assert.equal((await list('school-pupil', 'alumno', true)).entries.length, 0);
+  assert.equal((await send('teacher', { ...archiveGroup, targetStudentIds: ['alumno', 'futuro'] })).status, 403);
+  assert.deepEqual((await (await send('teacher', listGroup)).json()).tasks, [{
+    id: classTaskId, title: 'Practicar', createdAt: '2026-12-11T12:00:00.000Z',
+    students: [{ id: 'alumno', archived: false }, { id: 'otro', archived: false }]
+  }]);
+  assert.deepEqual(await (await send('teacher', archiveGroup)).json(), { count: 1 });
+  assert.deepEqual(await (await send('teacher', archiveGroup)).json(), { count: 1 });
+  assert.deepEqual((await list('school-pupil', 'alumno', true)).entries.map(entry => entry.id), [classTaskId]);
+  assert.deepEqual((await list('another-pupil', 'otro')).entries.map(entry => entry.id), [classTaskId]);
+  assert.deepEqual((await (await send('teacher', listGroup)).json()).tasks[0].students,
+    [{ id: 'alumno', archived: true }, { id: 'otro', archived: false }]);
+  const separateTask = { action: 'archive', studentId: 'alumno', entryId: classTaskId, classPath: active, archived: false };
+  assert.equal((await send('teacher', separateTask)).status, 200);
+
+  rows.get(`${root}/students/otro`).learningClassMigration = [{ ...legacy }];
+  const tasksAfterImport = (await (await send('teacher', listGroup)).json()).tasks;
+  assert.ok(tasksAfterImport.some(task => task.id === legacy.id && task.students.length === 2));
+  assert.equal((await send('teacher', { ...archiveGroup, entryId: legacy.id, targetStudentIds: ['otro'] })).status, 200);
+  assert.deepEqual((await list('another-pupil', 'otro', true)).entries.map(entry => entry.id), [legacy.id]);
+  assert.deepEqual((await list('school-pupil', 'alumno', true)).entries, []);
+
   const archive = { action: 'archive', studentId: 'alumno', entryId: personalId, classPath: active, archived: true };
   assert.equal((await send('school-pupil', archive)).status, 403);
   assert.equal((await send('unrelated', archive)).status, 403);

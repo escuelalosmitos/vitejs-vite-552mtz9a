@@ -92,7 +92,7 @@ function fixture(pilotStudentId, pilotReadOnly = false) {
     drive: {
       async check(id) {
         if (id === 'publico') throw new LearningError(422, 'El archivo no está restringido.');
-        return { mimeType: 'application/pdf' };
+        return { mimeType: id === 'pista-privada' ? 'audio/mpeg' : 'application/pdf' };
       },
       async open(id, range) {
         driveRequests.push({ id, range });
@@ -166,11 +166,29 @@ test('el archivo protegido exige sesión y derecho vigente con una baja programa
   assert.equal(response.status, 206);
   assert.equal(response.headers.get('Location'), null);
   assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(response.headers.get('Content-Security-Policy'), "default-src 'none'; frame-ancestors 'self'");
   assert.equal(await response.text(), 'PDF');
   assert.deepEqual(driveRequests, [{ id: 'privado', range: 'bytes=0-2' }]);
   Object.assign(rows.get(personPath), { scheduledBaja: true, scheduledBajaEffectiveDate: '2026-12-09', hasMitobox: true });
   assert.equal((await view('school-pupil', entry.id)).status, 403);
   assert.equal(driveRequests.length, 1);
+});
+
+test('el audio protegido permite reproducir desde el mismo origen y conserva la autorización', async () => {
+  const { post, view, driveRequests } = fixture();
+  const added = await post('ana', 'add', { classPath: before, title: 'Pista', requestId: 'pista-audio',
+    driveUrl: 'https://drive.google.com/file/d/pista-privada/view' });
+  assert.equal(added.status, 201);
+  const { entry } = await added.json();
+  assert.equal((await view(null, entry.id)).status, 401);
+  assert.equal((await view('school-sister', entry.id)).status, 403);
+  const response = await view('school-pupil', entry.id);
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Type'), 'audio/mpeg');
+  assert.equal(response.headers.get('Content-Security-Policy'),
+    "default-src 'none'; frame-ancestors 'self'; media-src 'self'");
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  assert.deepEqual(driveRequests, [{ id: 'pista-privada', range: 'bytes=0-2' }]);
 });
 
 test('un recurso grupal protegido respeta destinatarios y separa clases con matrículas distintas', async () => {

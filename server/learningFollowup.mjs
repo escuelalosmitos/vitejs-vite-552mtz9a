@@ -260,9 +260,11 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
     const upstream = await drive.open(entry.fileId, range, request.signal, file);
     if (upstream.status === 416) return new Response(null, { status: 416, headers });
     if (![200, 206].includes(upstream.status)) throw new LearningError(404, 'Este recurso ya no está disponible.');
+    // The browser's native audio player requests this same protected URL again.
+    const audioPolicy = file.mimeType.startsWith('audio/') ? "; media-src 'self'" : '';
     const responseHeaders = new Headers({
       ...headers, 'Content-Type': file.mimeType, 'Content-Disposition': 'inline',
-      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'"
+      'Content-Security-Policy': `default-src 'none'; frame-ancestors 'self'${audioPolicy}`
     });
     for (const header of ['content-range', 'accept-ranges']) {
       if (upstream.headers.has(header)) responseHeaders.set(header, upstream.headers.get(header));

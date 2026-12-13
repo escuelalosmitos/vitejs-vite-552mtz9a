@@ -519,6 +519,36 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       }));
       await assertSucceeds(updateDoc(doc(teacher, legacy), { archivedAt: '' }));
       await assertFails(setDoc(doc(teacher, `${classPath}/personalResourceAssignments/invalido`), { count: '1', fingerprint: 'erróneo' }));
+
+      const secondStudentPath = `${ROOT}/students/${OTHER_STUDENT.id}`;
+      const secondTask = `${secondStudentPath}/learningTasks/${key}`;
+      const setup = operation => testEnv.withSecurityRulesDisabled(context => operation(context.firestore()));
+      let originalIds;
+      await setup(async db => {
+        originalIds = (await getDoc(doc(db, classPath))).data().studentIds;
+        await updateDoc(doc(db, classPath), { studentIds: [...originalIds, OTHER_STUDENT.id] });
+        await setDoc(doc(db, secondTask), entry);
+      });
+      try {
+        await write(async (read, _append, _create, _setArchiveDate, update) => {
+          assert.ok(await read(classPath));
+          assert.ok(await read(`${ROOT}/staffAccess/${TEACHER.email}`));
+          assert.ok(await read(studentPath));
+          assert.ok(await read(secondStudentPath));
+          assert.ok(await read(task));
+          assert.ok(await read(secondTask));
+          update(task, { archivedAt });
+          update(secondTask, { archivedAt });
+        });
+        assert.equal((await getDoc(doc(owner, task))).data().archivedAt, archivedAt);
+        assert.equal((await getDoc(doc(otherStudent, secondTask))).data().archivedAt, archivedAt);
+      } finally {
+        await setup(async db => {
+          await updateDoc(doc(db, classPath), { studentIds: originalIds });
+          await deleteDoc(doc(db, secondTask));
+          await updateDoc(doc(db, task), { archivedAt: '' });
+        });
+      }
     });
 
     await t.test('cada alumno registra solo la lectura de sus avisos con hora del servidor', async () => {

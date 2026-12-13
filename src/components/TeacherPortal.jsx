@@ -15,6 +15,7 @@ import GymusikTeacher from './GymusikTeacher';
 import { retainGestionForAttendance, getMatchingAbsenceGestiones, getRelatedAbsenceTickets, getAbsenceAttendanceUpdate, findRecordedPresentAbsence } from './absenceAttendanceUtils.js';
 import { reconcileAttendedAbsence } from './absenceAttendanceReconciliation.js';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
+import ClassLearningGroupTasks from './ClassLearningGroupTasks.jsx';
 import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningPilotAssignmentsEnabled, learningSchoolFollowup, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
 
 const INSTRUMENTOS = ["Guitarra", "Canto", "Teclado", "Batería", "Bajo", "Ukelele", "Armónica", "Sensibilización", "Violín"];
@@ -845,6 +846,7 @@ export default function TeacherPortal({ user, logout, db, auth, appId, ADMIN_EMA
   const [showResourceForm, setShowResourceForm] = useState(false);
   const [resourceForm, setResourceForm] = useState(EMPTY_RESOURCE_FORM);
   const [isSavingResource, setIsSavingResource] = useState(false);
+  const [groupTasksVersion, setGroupTasksVersion] = useState(0);
 
   const [dailyForm, setDailyForm] = useState({
     generalFeedback: '',
@@ -4343,6 +4345,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
           title, notes: resourceForm.notes.trim(), url: safeUrl || '', type: resourceForm.type,
           targetScope: resourceForm.targetScope, targetStudentIds: resourceForm.targetStudentIds
         });
+        setGroupTasksVersion(current => current + 1);
         resetResourceForm();
         showNotification({ type: 'success', text: count === 1
           ? 'Recurso añadido al seguimiento de 1 alumno.'
@@ -4459,6 +4462,11 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             <PlusCircle className="w-4 h-4" /> Añadir recurso
           </button>
         </div>
+
+        {learningSchoolFollowup && migrationResourceClass && (
+          <ClassLearningGroupTasks key={currentSession.refPath} user={user} classPath={currentSession.refPath}
+            students={getResourceAssignableStudents(currentSession)} version={groupTasksVersion} />
+        )}
 
         {resources.length === 0 ? (
           <div className="p-5 rounded-2xl border-2 border-dashed border-zinc-200 bg-zinc-50 text-center">
@@ -5126,6 +5134,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
               readOnly={Boolean(learningMigrationClassPath)}
               allowArchive={canWriteFollowup(followupStudent.session)}
               allowAdd={learningSchoolFollowup && canWriteFollowup(followupStudent.session)}
+              onArchiveChange={() => setGroupTasksVersion(current => current + 1)}
               resources={(followupStudent.session.resources || []).filter(resource => (resource.protectedFileId || isGoogleDriveLink(resource.url))
                 && resource.targetScope !== 'teachers' && resource.visibleToStudents !== false
                 && (resource.targetScope !== 'students' || resource.targetStudentIds?.includes(followupStudent.student.id)))} />

@@ -8,7 +8,7 @@ const field = 'w-full rounded-xl border border-zinc-200 bg-white p-3 text-sm tex
 const formatDate = value => new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value));
 const isPilotVideo = entry => Boolean(learningMigrationClassPath && entry.resourceType?.startsWith('video/'));
 
-export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false, allowAdd = false }) {
+export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false, allowAdd = false, onArchiveChange }) {
   const [params, setParams] = useState(null);
   const [entries, setEntries] = useState([]);
   const [cursor, setCursor] = useState('');
@@ -65,6 +65,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
     setError('');
     try {
       await requestFollowup(user, { ...params, action: 'archive', entryId: entry.id, archived: !entry.archivedAt });
+      onArchiveChange?.();
       await load(params.archived);
     } catch (err) {
       setError(err.message);

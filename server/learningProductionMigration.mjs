@@ -223,6 +223,7 @@ export function migrationStore(config, fetchDocument, {
         });
       }
     }))),
+    classEntries: entries,
     async list(path, limit, cursor, archived, classPath) {
       const sorted = (await entries(path, classPath)).filter(item => Boolean(item.archivedAt) === archived)
         .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));

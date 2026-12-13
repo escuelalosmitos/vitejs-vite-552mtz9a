@@ -11,6 +11,41 @@ import * as challengeUtils from '../src/components/vacationChallengeUtils.js';
 import * as challengeContent from '../src/components/tempoChallengeContent.js';
 const { isUnreadVacationAttempt } = challengeUtils;
 
+test('el portal del alumno conserva la bitácora y Mi seguimiento en todos los turnos sin volver a mostrar los recursos por clase', async () => {
+  const source = await readFile('src/components/StudentPortal.jsx', 'utf8');
+  const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true }, range: true });
+  const portal = ast.body.find(node => node.type === 'ExportDefaultDeclaration').declaration;
+  const panel = portal.body.body.flatMap(node => node.declarations || [])
+    .find(node => node.id.name === 'renderClassTasksResources');
+  const { code } = await transformWithOxc(`const renderPanel = ${source.slice(...panel.init.range)};`, 'student-tasks.jsx');
+  const renderPanel = vm.runInNewContext(`(() => { ${code}; return renderPanel; })()`, {
+    require(module) { assert.equal(module, 'react/jsx-runtime'); return jsxRuntime; },
+    BookOpen: () => null, ArrowRight: () => null, toggleClassTasksPanel() {},
+    profile: { id: 'alumna' }, user: {}, learningSchoolFollowup: true,
+    getClassRefPath: clase => clase.refPath,
+    StudentLearningFollowup: ({ enrollmentPath }) => createElement('section', { 'data-clase': enrollmentPath }, 'Mi seguimiento')
+  });
+  const refPath = 'artifacts/app/users/elia/recurringClasses/reus';
+  const resources = [
+    { title: 'Recurso antiguo de Elia', url: 'https://example.test/antiguo.pdf' },
+    { title: 'Recurso protegido antiguo', protectedFileId: 'original' }
+  ];
+  const options = { clase: { refPath, subject: 'Guitarra', notes: 'Practicar el acompañamiento.', resources }, resources, expanded: true };
+
+  for (const variant of ['dark', 'frozen', 'holidayRed', 'holidayPurple']) {
+    const markup = renderToStaticMarkup(renderPanel({ ...options, variant, hasNotes: true, hasPersonalFollowup: true }));
+    assert.match(markup, /Tareas de la semana/);
+    assert.match(markup, /Practicar el acompañamiento/);
+    assert.match(markup, /Mi seguimiento/);
+    assert.ok(markup.includes(`data-clase="${refPath}"`));
+    assert.doesNotMatch(markup, /Recursos de la clase|Recurso (antiguo|protegido antiguo)|antiguo\.pdf/);
+  }
+  const notesOnly = renderToStaticMarkup(renderPanel({ ...options, hasNotes: true }));
+  assert.match(notesOnly, /Practicar el acompañamiento/);
+  assert.doesNotMatch(notesOnly, /Mi seguimiento|Recurso antiguo/);
+  assert.equal(renderPanel(options), null);
+});
+
 test('la tarjeta real se renderiza compacta con dos desplegables, sin contador ni previsualización', async () => {
   const server = await createServer({ server: { middlewareMode: true }, optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom', logLevel: 'error' });
   try {

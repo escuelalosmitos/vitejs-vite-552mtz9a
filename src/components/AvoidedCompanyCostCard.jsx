@@ -54,7 +54,10 @@ export default function AvoidedCompanyCostCard({ db, appId, email, month, value,
       <p className="text-xs font-bold text-amber-900">
         {formatHours(value.automaticHours)} h automáticas · {sign(value.adjustmentHours)}{formatHours(value.adjustmentHours)} h de ajustes · {formatHours(value.hours)} h netas
       </p>
-      <p className="text-xs text-amber-800">{value.records || 0} registros · {formatEuros(value.companyHourlyCost)} por hora</p>
+      {value.holidayHours > 0 && <p className="text-xs text-amber-800">
+        {formatHours(value.holidayHours)} h incluidas por festivos · {value.holidaySessions} {value.holidaySessions === 1 ? 'clase' : 'clases'}
+      </p>}
+      <p className="text-xs text-amber-800">{value.records || 0} registros de asistencia · {formatEuros(value.companyHourlyCost)} por hora</p>
       {status === 'loading' && <p role="status" className="text-xs text-amber-900">Cargando ajustes del mes…</p>}
       {status === 'error' && <p role="alert" className="text-xs text-red-700">No se han podido comprobar los ajustes del mes.</p>}
       {month && <details className="border-t border-amber-200 pt-3">

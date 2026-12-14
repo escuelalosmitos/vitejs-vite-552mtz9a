@@ -57,6 +57,32 @@ function readDriveId(input) {
   }
 }
 
+function assignmentContent(params, requireLink = false) {
+  const title = String(params.title || '').trim();
+  const notes = String(params.notes || '').trim();
+  const rawUrl = String(params.url || '').trim();
+  if (!title || title.length > 120 || notes.length > 3000 || rawUrl.length > 2048 || (requireLink && !rawUrl)) {
+    throw invalid();
+  }
+  if (mentionsDrive(`${title} ${notes}`)) {
+    throw new LearningError(400, 'Pega el enlace de Drive en el campo Enlace.');
+  }
+  let url;
+  if (rawUrl) {
+    try { url = new URL(rawUrl); } catch { throw invalid(); }
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw invalid();
+  }
+  const isDrive = url && mentionsDrive(`${url.hostname.replace(/\.$/, '')}/`);
+  const fileId = isDrive ? readDriveId(url.href) : '';
+  if (isDrive && !fileId) throw new LearningError(400, 'Indica el enlace de un archivo restringido de Google Drive.');
+  return { title, notes, url, fileId };
+}
+
+const assignmentVersion = students => createHash('sha256').update(JSON.stringify(students
+  .map(({ id, editVersion }) => [id, editVersion || ''])
+  .sort(([left], [right]) => left.localeCompare(right)))).digest('hex');
+const assignmentChanged = () => new LearningError(409, 'La asignación o sus destinatarios han cambiado. Actualiza la lista.');
+
 function publicEntry(entry) {
   const { id, title, notes, instrument, author, createdAt, archivedAt, resourceType, audience, externalUrl, type } = entry;
   return { id, title, notes, instrument, author, createdAt, archivedAt, resourceType, audience, externalUrl, type };
@@ -141,28 +167,13 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
 
   async function assignResource(user, params) {
     const { classPath, requestId, targetScope, targetStudentIds = [] } = params;
-    const title = String(params.title || '').trim();
-    const notes = String(params.notes || '').trim();
-    const rawUrl = String(params.url || '').trim();
     const type = resourceTypes.has(params.type) ? params.type : 'link';
     const targeted = targetScope === 'students';
     if (typeof classPath !== 'string' || !classPattern.test(classPath) || !validId(requestId)
       || !['class', 'students'].includes(targetScope) || !Array.isArray(targetStudentIds)
       || targetStudentIds.length > 499 || !targetStudentIds.every(validId)
-      || targeted !== (targetStudentIds.length > 0) || !title || title.length > 120
-      || notes.length > 3000 || (!rawUrl && !schoolAssignments) || rawUrl.length > 2048) throw invalid();
-    if (mentionsDrive(`${title} ${notes}`)) {
-      throw new LearningError(400, 'Pega el enlace de Drive en el campo Enlace.');
-    }
-
-    let url;
-    if (rawUrl) {
-      try { url = new URL(rawUrl); } catch { throw invalid(); }
-      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw invalid();
-    }
-    const isDrive = url && mentionsDrive(`${url.hostname.replace(/\.$/, '')}/`);
-    const fileId = isDrive ? readDriveId(url.href) : '';
-    if (isDrive && !fileId) throw new LearningError(400, 'Indica el enlace de un archivo restringido de Google Drive.');
+      || targeted !== (targetStudentIds.length > 0)) throw invalid();
+    const { title, notes, url, fileId } = assignmentContent(params, !schoolAssignments);
 
     const selected = [...new Set(targetStudentIds)].sort();
     const markerPath = `${classPath}/personalResourceAssignments/${requestId}`;
@@ -205,14 +216,62 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       };
       transaction.create(markerPath, {
         fingerprint, count: String(recipients.length),
-        ...(schoolAssignments && rawUrl && { assignedAt: entry.createdAt })
+        ...(schoolAssignments && url && { assignedAt: entry.createdAt })
       });
       for (const { id } of recipients) transaction.create(`${entriesPath(id, instrument)}/${requestId}`, entry);
       return reply({ count: recipients.length }, 201);
     });
   }
 
-  async function groupTasks(user, { action, classPath, entryId, targetStudentIds }) {
+  async function manageAssignment(params, readClass) {
+    const { action, classPath, entryId, version, targetStudentIds } = params;
+    const withdrawing = action === 'withdrawAssignment';
+    const [, , , owner, , classId] = classPath.split('/');
+    if (!validEntryId(entryId) || !entryId.startsWith(`${owner}~${classId}~`)
+      || typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version)) throw invalid();
+    if (!withdrawing && (!Array.isArray(targetStudentIds) || !targetStudentIds.length
+      || targetStudentIds.length > 499 || !targetStudentIds.every(validId))) throw invalid();
+
+    await readClass(store);
+    const content = withdrawing ? null : assignmentContent(params);
+    const file = content?.fileId ? await drive.verifyNew(content.fileId) : null;
+    const selected = new Set(withdrawing ? [] : targetStudentIds);
+    const changedAt = now().toISOString();
+    const editVersion = randomUUID();
+    return store.transaction(async transaction => {
+      const clase = await readClass(transaction);
+      const enrolled = [...new Set((clase.studentIds || []).filter(validId))];
+      const seats = await currentGroupStudents(clase, enrolled, transaction);
+      const eligible = new Set(seats.map(({ id }) => id));
+      if ([...selected].some(id => !eligible.has(id))) throw denied();
+
+      const rows = await Promise.all(seats.map(async ({ id }) => ({
+        id, task: await transaction.readAssignment(id, clase.subject, entryId, classPath)
+      })));
+      const recipients = rows.filter(({ task }) => task && !task.withdrawnAt);
+      if (!recipients.length || version !== assignmentVersion(recipients.map(({ id, task }) => ({
+        id, editVersion: task.editVersion
+      })))) throw assignmentChanged();
+
+      const latest = recipients.reduce((previous, row) =>
+        (row.task.modifiedAt || '') > (previous.task.modifiedAt || '') ? row : previous).task;
+      const fields = content && {
+        title: content.title, notes: content.notes,
+        resourceType: content.url ? file?.mimeType || '' : latest.resourceType,
+        externalUrl: content.url ? (file ? '' : content.url.href) : latest.externalUrl || '',
+        driveProof: content.url ? file?.proof : latest.driveProof,
+        modifiedAt: changedAt, editVersion
+      };
+      for (const { id, task } of rows) {
+        if (selected.has(id)) transaction.saveAssignment(id, clase.subject, latest, fields, task);
+        else if (task && !task.withdrawnAt) transaction.withdrawAssignment(id, task, changedAt);
+      }
+      return reply({ count: withdrawing ? recipients.length : selected.size });
+    });
+  }
+
+  async function groupTasks(user, params) {
+    const { action, classPath, entryId, targetStudentIds } = params;
     if (!schoolAssignments || pilotReadOnly || pilotStudentId) throw denied();
     if (typeof classPath !== 'string' || !classPattern.test(classPath)) throw invalid();
     const readClass = async reader => {
@@ -233,15 +292,28 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       for (const { id, entries } of entriesByStudent) {
         for (const entry of entries) {
           if (!groups.has(entry.id)) {
-            groups.set(entry.id, { id: entry.id, title: entry.title, createdAt: entry.createdAt, students: [] });
+            groups.set(entry.id, { id: entry.id, title: entry.title, createdAt: entry.createdAt, students: [], latest: entry, versions: [] });
           }
-          groups.get(entry.id).students.push({ id, archived: Boolean(entry.archivedAt) });
+          const group = groups.get(entry.id);
+          if ((entry.modifiedAt || '') > (group.latest.modifiedAt || '')) {
+            group.latest = entry;
+            group.title = entry.title;
+          }
+          group.students.push({ id, archived: Boolean(entry.archivedAt) });
+          group.versions.push({ id, editVersion: entry.editVersion });
         }
       }
-      const tasks = [...groups.values()].filter(group => group.students.length > 1)
+      const tasks = [...groups.values()].filter(group => group.students.length > 1 || group.id.includes('~'))
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || b.id.localeCompare(a.id));
-      return reply({ tasks });
+      return reply({
+        tasks: tasks.map(({ latest, versions, ...group }) => group.id.includes('~') ? {
+          ...group, edit: { version: assignmentVersion(versions), notes: latest.notes || '' }
+        } : group),
+        eligibleStudentIds: seats.map(({ id }) => id)
+      });
     }
+
+    if (action === 'editAssignment' || action === 'withdrawAssignment') return manageAssignment(params, readClass);
 
     if (!validEntryId(entryId) || !Array.isArray(targetStudentIds) || !targetStudentIds.length
       || targetStudentIds.length > 499 || !targetStudentIds.every(validId)) throw invalid();
@@ -341,7 +413,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
       if (sessionRequested && !migrationClassPath) throw denied();
 
       const inPilotClass = migrationClasses.has(params.classPath);
-      const groupAction = params.action === 'listGroupTasks' || params.action === 'archiveGroupTask';
+      const groupAction = ['listGroupTasks', 'archiveGroupTask', 'editAssignment', 'withdrawAssignment'].includes(params.action);
       const migrationWrite = (params.action === 'assignResource' || params.action === 'archive')
         && (schoolAssignments || (migrationAssignments && user.email === 'paco@escuelalosmitos.com' && inPilotClass));
       if ((pilotReadOnly || migrationClassPath) && !media && !sessionRequested && params.action !== 'list'

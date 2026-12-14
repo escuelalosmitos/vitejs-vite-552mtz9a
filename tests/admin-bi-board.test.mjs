@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { parse } from 'espree';
 import { matchesBoardView, matchesBoardClass, normalizeBoardFilters } from '../src/components/announcementAudienceUtils.js';
 import { buildPublicClassSelectionId, getExpansionStartDate, isExpansionDate } from '../src/components/classExpansionUtils.js';
+import { calculateHolidaySavings, calculateVacationPayroll, getLocalDayOfWeekFromDate } from '../src/components/payrollVacationUtils.js';
 
 const source = await readFile('src/components/AdminPortal.jsx', 'utf8');
 const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true }, range: true });
@@ -22,17 +23,27 @@ walk(ast);
 const evaluate = (name, context) => vm.runInNewContext(`(${source.slice(...declarations.get(name).range)})`, context);
 const teachers = {};
 for (const name of ['cleanTeacherDisplayName', 'normalizeTeacherKey', 'isSameTeacher', 'getAttendanceRecordVersion', 'dedupeAttendanceRecords',
-  'normalizeConfigId', 'findCenterByValue', 'getLegacyCenterHolidays']) {
+  'normalizeConfigId', 'findCenterByValue', 'getLegacyCenterHolidays', 'uniqueStrings', 'isPunctualClass']) {
   // teachersPayroll has a separate local normalizer; use the portal-level declaration.
   const declaration = ast.body.flatMap(node => node.declarations || []).find(node => node.id.name === name);
   assert.ok(declaration, name);
   teachers[name] = vm.runInNewContext(`(${source.slice(...declaration.init.range)})`, teachers);
 }
-const calculate = (records, rate = 23.84, biMonthlySnapshots = [], { centers = [], calendar = {} } = {}) => evaluate('currentMonthAvoidedCompanyCost', {
-  useMemo: callback => callback(),
-  uniqueAttendanceRecords: teachers.dedupeAttendanceRecords(records),
-  currentMonthStartStr: '2026-11-01', settings: { costeEmpresa: rate, ...calendar }, centers, biMonthlySnapshots, ...teachers
-});
+const payrollContext = (records, rate = 23.84, biMonthlySnapshots = [], options = {}) => {
+  const { centers = [], calendar = {}, classes = [], getSchedule = classData => classData,
+    students = [], maintenancePeriods = [], temporaryRelocations = [] } = options;
+  const context = {
+    useMemo: callback => callback(),
+    uniqueAttendanceRecords: teachers.dedupeAttendanceRecords(records),
+    currentMonthStartStr: '2026-11-01', settings: { costeEmpresa: rate, ...calendar }, centers, biMonthlySnapshots,
+    allClasses: classes, students, maintenancePeriods, temporaryRelocations, temporaryClassChanges: [], officialTeacherNameMap: new Map(),
+    calculateHolidaySavings, getEffectiveClassForDate: getSchedule, ...teachers
+  };
+  context.payrollHolidays = evaluate('payrollHolidays', context);
+  context.attendanceOutsideHolidays = evaluate('attendanceOutsideHolidays', context);
+  return context;
+};
+const calculate = (...args) => evaluate('currentMonthAvoidedCompanyCost', payrollContext(...args));
 
 test('BI excluye horas, importe y motivos de Paco sin perder registros de otros docentes', () => {
   const result = calculate([
@@ -61,7 +72,7 @@ test('BI muestra cero si solo hay horas de Paco y conserva el coste por hora con
   assert.equal(calculate(records, 40, [{ month: '2026-11', avoidedCompanyCost: { companyHourlyCost: 30 } }]).amount, 15);
 });
 
-test('el ahorro del mes excluye festivos generales y locales según la sede de cada registro', () => {
+test('el ahorro suma las horas programadas por festivo del mes una sola vez, aunque no haya parte de asistencia', () => {
   const result = calculate([
     { classId: 'generalg', date: '2026-11-02', teacher: 'Sara', centerId: 'reus', isRenounced: true, duration: 60 },
     { classId: 'general2', date: '2026-11-02', teacher: 'Sara', isNonComputable: true, duration: 90 },
@@ -72,12 +83,82 @@ test('el ahorro del mes excluye festivos generales y locales según la sede de c
     { classId: 'legacy', date: '2026-11-04', teacher: 'Sara', sede: 'Vila-seca', isRenounced: true, duration: 60 }
   ], 24, [], {
     centers: [{ id: 'reus', name: 'Reus', aliases: ['Reus Centre'], holidays: ['2026-11-03'] }],
-    calendar: { festivos: ['2026-11-02'], centerHolidays: { 'vila-seca': ['2026-11-04'] } }
+    calendar: { festivos: ['2026-10-26', '2026-11-02', '2026-12-07'], centerHolidays: { 'vila-seca': ['2026-11-04'] } },
+    classes: [
+      { id: 'generalg', teacher: 'Sara', centerId: 'reus', dayOfWeek: 1, duration: 60, students: [{ id: 'a' }, { id: 'b' }] },
+      { id: 'reus2', teacher: 'Sara', sede: 'Reus Centre', dayOfWeek: 2, duration: '45,0', students: [{ id: 'c' }] },
+      { id: 'tarragona1', teacher: 'Sara', sede: 'Tarragona', dayOfWeek: 2, duration: 90, students: [{ id: 'd' }] },
+      { id: 'legacy', teacher: 'Sara', sede: 'Vila-seca', dayOfWeek: 3, duration: 90, students: [{ id: 'e' }] },
+      { id: 'no-record', teacher: 'Sara', sede: 'Tarragona', dayOfWeek: 1, duration: 30, students: [{ id: 'f' }] }
+    ]
   });
   assert.equal(result.records, 1);
-  assert.equal(result.hours, 0.75);
-  assert.equal(result.amount, 18);
-  assert.deepEqual(Object.entries(result.byReason), [['sin_alumnos', 1]]);
+  assert.equal(result.holidaySessions, 4);
+  assert.equal(result.holidayHours, 3.75);
+  assert.equal(result.hours, 4.5);
+  assert.equal(result.amount, 108);
+  assert.deepEqual(Object.entries(result.byReason), [['sin_alumnos', 1], ['festivo', 4]]);
+});
+
+test('la previsión de festivos usa el horario efectivo y solo incluye sesiones que iban a generar coste', () => {
+  const date = '2026-11-23';
+  const active = { teacher: 'Sara', centerId: 'reus', dayOfWeek: 1, duration: 60, students: [{ id: 'a' }] };
+  const firstClass = { ...active, id: 'coincide', refPath: 'profesores/sara/clases/coincide' };
+  const result = calculate([], 40, [{ month: '2026-11', avoidedCompanyCost: { companyHourlyCost: 24 } }], {
+    centers: [{ id: 'reus', name: 'Reus', aliases: [], holidays: [date] }],
+    calendar: { festivos: [date] },
+    students: [{ id: 'baja', globalStatus: 'baja' }],
+    maintenancePeriods: [{ studentId: 'pausa', from: '2026-11-15', until: '2026-11-29' }],
+    temporaryRelocations: [
+      { studentId: 'only-relocated', from: date, until: date, sourceClassRefPath: 'profesores/sara/clases/traslado', targetClassId: 'entrada' }
+    ],
+    classes: [
+      firstClass, firstClass,
+      { ...active, id: 'coincide', refPath: 'profesores/elia/clases/coincide', duration: 45 },
+      { ...active, id: 'modificada', teacher: 'Paco', dayOfWeek: 2 },
+      { ...active, id: 'pausa', students: [{ id: 'pausa' }] },
+      { ...active, id: 'baja', students: [{ id: 'baja' }] },
+      { ...active, id: 'futura', students: [{ id: 'futura', classStartDate: '2026-11-30' }] },
+      { ...active, id: 'pendiente', students: [{ id: 'pendiente', pendingStart: true }] },
+      { ...active, id: 'pausada', students: [] },
+      { ...active, id: 'cancelada', cancelledDates: [date] },
+      { ...active, id: 'socio', teacher: '  PÁCO  ' },
+      { ...active, id: 'vacia', teacher: 'Sin asignar' },
+      { ...active, id: 'traslado', refPath: 'profesores/sara/clases/traslado', students: [{ id: 'only-relocated' }] },
+      { ...active, id: 'entrada', students: [] },
+      { ...active, id: 'puntual', isRecurring: false, date, duration: 30 }
+    ],
+    getSchedule: classData => classData.id === 'modificada'
+      ? { ...classData, teacher: 'Elia', dayOfWeek: 1, duration: 90 } : classData
+  });
+  assert.equal(result.holidaySessions, 5);
+  assert.equal(result.holidayHours, 4.75);
+  assert.equal(result.amount, 114);
+});
+
+test('nóminas excluye horas efectivas de festivos de su sede y conserva las vacaciones retribuidas restantes', () => {
+  const context = payrollContext([
+    { classId: 'generalg', date: '2026-11-02', teacher: 'Sara', sede: 'Tarragona', duration: 60 },
+    { classId: 'reus1', date: '2026-11-03', teacher: 'Sara', centerId: 'reus', duration: 90 },
+    { classId: 'tarragona1', date: '2026-11-03', teacher: 'Sara', sede: 'Tarragona', duration: 30 },
+    { classId: 'reus2', date: '2026-11-04', teacher: 'Sara', centerId: 'reus', duration: 60 }
+  ], 24, [], {
+    centers: [{ id: 'reus', name: 'Reus', aliases: [], holidays: ['2026-11-03'] }],
+    calendar: { festivos: ['2026-11-02'], vacaciones: ['2026-11-02', '2026-11-03', '2026-11-09'], hourlyRate: 16 }
+  });
+  const recurringClass = { teacher: 'Sara', centerId: 'reus', duration: 60, students: [{ id: 'a' }] };
+  Object.assign(context, {
+    selectedPayrollMonth: '2026-11', payrollAdjustments: [],
+    recurringClassesOnly: [{ ...recurringClass, dayOfWeek: 1 }, { ...recurringClass, dayOfWeek: 2 }],
+    getLocalDayOfWeek: getLocalDayOfWeekFromDate, calculateVacationPayroll,
+    isFixedClassStudent: () => true, isStudentClassActiveOnDate: () => true, isStudentInMaintenance: () => false,
+    getActiveStudentTemporaryRelocations: () => []
+  });
+  const [teacher] = evaluate('teachersPayroll', context);
+  assert.equal(teacher.realHours, 1.5);
+  assert.equal(teacher.vacationHours, 1);
+  assert.equal(teacher.vacationCalculation.vacationDays, 1);
+  assert.equal(teacher.earnings, '40.00');
 });
 
 test('el ahorro del mes conserva el cálculo automático y refleja los ajustes positivos y negativos', () => {

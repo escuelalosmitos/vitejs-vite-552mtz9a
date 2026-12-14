@@ -71,7 +71,7 @@ test('el CRM consulta por ficha e instrumento las tareas nuevas y migradas en su
     reads.push(path);
     return rows.get(path);
   }, {
-    queryTasks: async (id, field, value) => (tasks[id] || []).filter(task => task[field] === value)
+    listStudentTasks: async id => tasks[id] || []
   });
   const handler = createLearningHandler({
     store, migrationClassPath: before,

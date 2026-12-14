@@ -225,6 +225,26 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
         throw error;
       }
     },
+    async listSubjects(studentId) {
+      // The profile can be an implicit parent of learningEntries.
+      const path = `${appPath}/students/${studentId}/learningProfiles`;
+      const params = new URLSearchParams({ showMissing: 'true', 'mask.fieldPaths': 'instrument', pageSize: '100' });
+      const subjects = [];
+      do {
+        const page = await json(`${documentUrl(path)}?${params}`);
+        for (const document of page.documents || []) {
+          const key = document.name.split('/').at(-1);
+          const subject = Buffer.from(key, 'base64url').toString('utf8');
+          if (Buffer.from(subject).toString('base64url') === key) {
+            const label = document.fields?.instrument?.stringValue;
+            subjects.push(label?.trim().toLowerCase() === subject ? label : subject);
+          }
+        }
+        params.delete('pageToken');
+        if (page.nextPageToken) params.set('pageToken', page.nextPageToken);
+      } while (params.has('pageToken'));
+      return subjects;
+    },
     async list(path, limit, cursor, archived) {
       const sortField = archived ? 'archivedAt' : 'createdAt';
       const structuredQuery = {
@@ -461,11 +481,12 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     if (migration) {
       const migrationAssignments = Boolean(verification && env.VITE_LEARNING_PILOT_ASSIGNMENTS === 'true');
       const schoolAssignments = Boolean(schoolFollowup && migrationAssignments);
-      async function queryTasks(studentId, field, value) {
+      async function queryTasks(studentId, field, value, fields) {
         const response = await userFetch(`${documentUrl(`${appPath}/students/${studentId}`)}:runQuery`, {
           method: 'POST',
           body: JSON.stringify({ structuredQuery: {
-            from: [{ collectionId: 'learningTasks' }], where: eq(field, value)
+            from: [{ collectionId: 'learningTasks' }], where: eq(field, value),
+            ...(fields && { select: { fields: fields.map(fieldPath => ({ fieldPath })) } })
           } })
         });
         if (!response.ok) throw Object.assign(new Error('Firestore task query failed'), {

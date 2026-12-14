@@ -262,6 +262,10 @@ En las clases fijas, «Añadir recurso» entrega los materiales nuevos a cada ma
 
 Las tareas nuevas se guardan bajo `students/{studentId}/learningTasks` y se distinguen por la ruta canónica de la clase de origen. Se conserva el historial del alumno al cambiar de grupo del mismo instrumento. El estado de archivo de una entrada migrada se guarda en esa misma colección, con la entrada histórica intacta. Las reglas autorizan las escrituras en la clase del docente y el alumnado matriculado en ella. El servidor comprueba la vigencia de la plaza y valida los archivos restringidos de la carpeta de Recursos antes de guardar. La cuenta técnica mantiene acceso de lectura a Drive.
 
+## Seguimiento docente en el CRM
+
+La ficha de Alumnos en Administración dispone de Seguimiento entre Historial y Retos musicales. Consulta Pendientes y Repaso por ID de alumno e instrumento a través de Mi seguimiento. Incluye las tareas nuevas y las entradas migradas con su estado actual, incluso si la ficha ha cambiado de clase. El CRM presenta el título, las indicaciones, la autoría y la fecha en modo de consulta. La API requiere la sesión de Administración. El cambio está preparado localmente y pendiente de publicación.
+
 ## Unidad compartida Profesorado — 12 de diciembre de 2026
 
 «Añadir recurso» acepta archivos restringidos de la unidad Profesorado y de sus subcarpetas cuando `LEARNING_DRIVE_SHARED_DRIVE_ID` en Vercel y `RESOURCES_SHARED_DRIVE` en el verificador de Apps Script identifican la misma unidad. El servidor contrasta el ID y la versión de Drive con la respuesta del verificador, que utiliza solo lectura de metadatos. Los accesos directos se validan sobre el archivo real. Los recursos de la carpeta privada anterior se siguen verificando con el circuito original.

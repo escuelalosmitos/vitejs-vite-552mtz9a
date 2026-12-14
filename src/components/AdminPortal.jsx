@@ -30,6 +30,7 @@ import { getGymusikInstruments } from './gymusikUtils.js';
 import { compareClassOptions, describeCancellation, formatSchoolTimestamp, getProfitabilityFollowups, getRoomCollisionDate } from './schoolWorkflowUtils.js';
 import { getPublicFormStartDate } from './publicEnrollmentUtils.js';
 import AdminStudentFollowupEditor, { isEditableStudentFollowup } from './AdminStudentFollowupEditor.jsx';
+import AdminStudentLearningFollowup from './AdminStudentLearningFollowup.jsx';
 import AdminStudentContactPhone from './AdminStudentContactPhone.jsx';
 import ResponsiveAdminDetail from './ResponsiveAdminDetail.jsx';
 import { getExpansionStartDate, getExpansionDateError, buildPublicClassSelectionId, getPublishedExpansionClass, isPublicExpansionSeat, isExpansionDate } from './classExpansionUtils.js';
@@ -13463,8 +13464,9 @@ ${valueOrDash(comments.privateNote)}`,
       { id: 'recoveries', label: 'Recuperaciones', count: openRecoveries.length },
       { id: 'procedures', label: 'Trámites', count: openProcedures.length },
       { id: 'communication', label: 'Comunicación', count: null },
-      { id: 'music-challenges', label: 'Retos musicales', count: null, unread: unreadVacationStudentIds.has(student.id) },
-      { id: 'history', label: 'Historial', count: resolvedHistory.length }
+      { id: 'history', label: 'Historial', count: resolvedHistory.length },
+      { id: 'learning-followup', label: 'Seguimiento', count: null },
+      { id: 'music-challenges', label: 'Retos musicales', count: null, unread: unreadVacationStudentIds.has(student.id) }
     ];
 
     return (
@@ -13493,7 +13495,7 @@ ${valueOrDash(comments.privateNote)}`,
           <div className="sticky top-0 z-[5] bg-white border-b border-zinc-200 p-2 sm:px-5 overflow-x-auto lg:shrink-0">
             <div className="flex gap-2 min-w-max">
               {sectionOptions.map(option => (
-                <button key={option.id} type="button" onClick={() => setSection(option.id)} className={`px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${section === option.id ? 'bg-black text-white' : 'text-zinc-500 hover:bg-zinc-100 hover:text-black'}`}>
+                <button key={option.id} type="button" aria-pressed={section === option.id} onClick={() => setSection(option.id)} className={`px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${section === option.id ? 'bg-black text-white' : 'text-zinc-500 hover:bg-zinc-100 hover:text-black'}`}>
                   {option.label}{option.count !== null ? ` · ${option.count}` : ''}{option.unread && <i aria-label="Resultados nuevos" className="inline-block w-2 h-2 bg-red-500 rounded-full ml-2 align-middle"/>}
                 </button>
               ))}
@@ -13629,6 +13631,7 @@ ${valueOrDash(comments.privateNote)}`,
 
             {section === 'communication' && <AdminStudentCommunication key={student.id} db={db} appId={appId} studentId={student.id}/>}
 
+            {section === 'learning-followup' && <AdminStudentLearningFollowup key={student.id} user={user} studentId={student.id}/>}
             {section === 'music-challenges' && <VacationChallengeResults db={db} appId={appId} studentId={student.id} adminUid={user.uid}/>}
 
             {section === 'history' && (

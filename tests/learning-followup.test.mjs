@@ -8,6 +8,7 @@ import { createLearningHandler, LearningError } from '../server/learningFollowup
 import { assignmentWriter, firebaseTokenVerifier } from '../server/learningFollowupGoogle.mjs';
 import { migrationStore, readClassMigration, readSchoolImport, readVerifiedDriveVersions } from '../server/learningProductionMigration.mjs';
 import { verifyDriveSharing } from '../server/learningDriveVerification.mjs';
+import { adminStudentLearningEntries, adminStudentLearningPage } from '../src/components/adminStudentLearningData.js';
 
 test('el piloto verifica firma, proyecto, emisor y vigencia de los tokens de Firebase', async () => {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -44,6 +45,24 @@ const before = `${root}/users/ana/recurringClasses/reus`;
 const after = `${root}/users/luis/recurringClasses/tarragona`;
 const personPath = `${root}/students/alumno`;
 const entries = `${personPath}/learningProfiles/Z3VpdGFycmE/learningEntries`;
+
+test('el CRM combina en el navegador las tareas personales y el Repaso de las migradas sin mostrar referencias privadas', () => {
+  const date = '2026-12-09T12:00:00.000Z';
+  const migrated = { id: 'hoja', classPath: before, title: 'Hoja migrada', instrument: 'Guitarra',
+    createdAt: date, archivedAt: '', sealedFile: 'privado' };
+  const otherClass = { ...migrated, classPath: after, title: 'Hoja de otro turno', archivedAt: date };
+  const current = { ...migrated, id: 'personal', scope: 'ana~reus', title: 'Tarea personal', kind: 'task' };
+  const view = adminStudentLearningEntries([migrated, otherClass], [
+    { id: 'hoja', scope: 'ana~reus', kind: 'archive', archivedAt: date },
+    { id: 'hoja', scope: 'luis~tarragona', kind: 'archive', archivedAt: '' },
+    current,
+    { ...current, id: 'retirada', title: 'Tarea retirada', withdrawnAt: date }
+  ], 'default-app-id');
+  assert.deepEqual(adminStudentLearningPage(view, 'guitarra', true).entries.map(entry => entry.title), ['Hoja migrada']);
+  assert.deepEqual(adminStudentLearningPage(view, 'Guitarra', false).entries.map(entry => entry.title),
+    ['Hoja de otro turno', 'Tarea personal']);
+  assert.ok(view.every(entry => !('sealedFile' in entry) && !('classPath' in entry)));
+});
 
 test('el CRM consulta por ficha e instrumento las tareas nuevas y migradas en su estado actual', async () => {
   const createdAt = '2026-12-09T12:00:00.000Z';

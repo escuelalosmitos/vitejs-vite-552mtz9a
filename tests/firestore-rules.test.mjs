@@ -36,6 +36,7 @@ import { createMockUserToken } from '@firebase/util';
 import { createLearningHandler } from '../server/learningFollowup.mjs';
 import { assignmentWriter, listStudentLearningTasks } from '../server/learningFollowupGoogle.mjs';
 import { migrationStore } from '../server/learningProductionMigration.mjs';
+import { adminStudentLearningPage, loadAdminStudentLearning } from '../src/components/adminStudentLearningData.js';
 
 const PROJECT_ID = 'demo-escuela-seguridad';
 const APP_ID = 'default-app-id';
@@ -543,6 +544,10 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       assert.deepEqual((await (await crm('crmList')).json()).entries.map(item => item.id), [key]);
       assert.deepEqual((await (await crm('crmList', true)).json()).entries, []);
       assert.equal((await crm('crmSubjects', false, token)).status, 403);
+      const browserLearning = await loadAdminStudentLearning(admin, APP_ID, STUDENT.id);
+      assert.deepEqual(browserLearning.subjects, ['Guitarra']);
+      assert.deepEqual(adminStudentLearningPage(browserLearning.entries, 'Guitarra', false).entries.map(item => item.id), [key]);
+      await assert.rejects(loadAdminStudentLearning(otherStudent, APP_ID, STUDENT.id), { code: 'permission-denied' });
       await assertFails(updateDoc(doc(owner, task), { archivedAt }));
       await assertFails(updateDoc(doc(otherTeacher, task), { archivedAt }));
       await assertFails(updateDoc(doc(teacher, task), { title: 'Manipulado', archivedAt }));
@@ -550,6 +555,8 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       await assertFails(updateDoc(doc(teacher, studentPath), { learningClassMigration: [] }));
       await assertSucceeds(updateDoc(doc(teacher, task), { archivedAt }));
       assert.deepEqual((await (await crm('crmList', true)).json()).entries.map(item => item.archivedAt), [archivedAt]);
+      const browserReview = await loadAdminStudentLearning(admin, APP_ID, STUDENT.id);
+      assert.deepEqual(adminStudentLearningPage(browserReview.entries, 'Guitarra', true).entries.map(item => item.archivedAt), [archivedAt]);
       await assertSucceeds(updateDoc(doc(teacher, task), { archivedAt: '' }));
       const legacy = `${tasks}/${scope}~anterior`;
       await assertSucceeds(setDoc(doc(teacher, legacy), {

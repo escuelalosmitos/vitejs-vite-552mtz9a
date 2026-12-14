@@ -1,23 +1,27 @@
 import { useEffect, useState } from 'react';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
-import { requestFollowup } from './learningFollowupClient.js';
+import { learningSchoolFollowup, requestFollowup } from './learningFollowupClient.js';
+import { loadAdminStudentLearning } from './adminStudentLearningData.js';
 
-export default function AdminStudentLearningFollowup({ user, studentId }) {
+export default function AdminStudentLearningFollowup({ user, studentId, db, appId }) {
   const [discovery, setDiscovery] = useState(null);
   const [subject, setSubject] = useState('');
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    requestFollowup(user, { action: 'crmSubjects', studentId }, controller.signal)
-      .then(({ subjects }) => {
-        if (!controller.signal.aborted) setDiscovery({ subjects });
+    const read = learningSchoolFollowup
+      ? loadAdminStudentLearning(db, appId, studentId)
+      : requestFollowup(user, { action: 'crmSubjects', studentId }, controller.signal);
+    read
+      .then(data => {
+        if (!controller.signal.aborted) setDiscovery(data);
       })
       .catch(error => {
         if (!controller.signal.aborted) setDiscovery({ error: error.message });
       });
     return () => controller.abort();
-  }, [user, studentId, attempt]);
+  }, [user, studentId, db, appId, attempt]);
 
   const subjects = discovery?.subjects || [];
   const selectedSubject = subject || subjects[0];
@@ -45,7 +49,8 @@ export default function AdminStudentLearningFollowup({ user, studentId }) {
               </select>
             </label>
           ) : <p className="text-sm font-bold text-slate-700 capitalize">{selectedSubject}</p>}
-          <StudentLearningFollowup key={selectedSubject} user={user} studentId={studentId} subject={selectedSubject} crm readOnly />
+          <StudentLearningFollowup key={selectedSubject} user={user} studentId={studentId} subject={selectedSubject}
+            crm readOnly crmEntries={discovery?.entries} />
         </>
       )}
     </section>

@@ -49,7 +49,7 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
       });
       setSelection(null);
       setTasks(null);
-      setNotice(count === 1 ? 'Tarea archivada para 1 alumno.' : `Tarea archivada para ${count} alumnos.`);
+      setNotice(count === 1 ? 'Tarea en Repaso para 1 alumno.' : `Tarea en Repaso para ${count} alumnos.`);
       setRefresh(current => current + 1);
     } catch (cause) {
       setError(cause.message);
@@ -111,7 +111,7 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
             <div className="flex flex-wrap gap-2">
               <button type="button" disabled={!selection.students.length || saving} onClick={archive}
                 className="rounded-lg bg-black px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-                {saving ? 'Archivando…' : `Archivar (${selection.students.length})`}
+                {saving ? 'Pasando a Repaso…' : `Pasar a Repaso (${selection.students.length})`}
               </button>
               <button type="button" className="rounded-lg px-3 py-2 text-xs font-bold" onClick={() => setSelection(null)}>Cancelar</button>
             </div>

@@ -80,7 +80,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
       <div className="flex flex-wrap gap-2">
         <div role="group" aria-label="Estado de las tareas" className="grid w-full max-w-sm grid-cols-2 gap-1 rounded-xl bg-zinc-100 p-1">
           <button type="button" className={statusButton} disabled={busy} aria-pressed={params?.archived === false} onClick={() => load(false)}>Pendientes</button>
-          <button type="button" className={statusButton} disabled={busy} aria-pressed={params?.archived === true} onClick={() => load(true)}>Archivados</button>
+          <button type="button" className={statusButton} disabled={busy} aria-pressed={params?.archived === true} onClick={() => load(true)}>Repaso</button>
         </div>
         {classPath && (!readOnly || allowAdd) && params && !writing && <button type="button" className={button} disabled={busy} onClick={() => {
           setRequestId(crypto.randomUUID());
@@ -108,7 +108,9 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
         </div>
       </form>}
       {busy && <p role="status" className="text-sm text-zinc-600">Cargando seguimiento…</p>}
-      {params && entries.length === 0 && !busy && <p className="text-sm">Todavía no hay anotaciones {params.archived ? 'archivadas' : 'pendientes'}.</p>}
+      {params && entries.length === 0 && !busy && <p className="text-sm">
+        {params.archived ? 'Todavía no hay tareas en Repaso.' : 'Todavía no hay tareas pendientes.'}
+      </p>}
       <ul className="divide-y divide-zinc-200">
         {entries.map(entry => <li key={entry.id} className="space-y-2 py-3">
           <p className="font-bold">{entry.title}</p>
@@ -125,7 +127,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
             }}>{isPilotVideo(entry) ? 'Reproducir vídeo' : 'Abrir recurso'}</button>}
             {entry.externalUrl && <a className={button} href={entry.externalUrl} target="_blank" rel="noopener noreferrer">Abrir enlace externo</a>}
             {classPath && (!readOnly || allowArchive) && <button type="button" className={button} disabled={busy} onClick={() => archive(entry)}>
-              {entry.archivedAt ? 'Volver a pendientes' : 'Archivar'}
+              {entry.archivedAt ? 'Volver a pendientes' : 'Pasar a Repaso'}
             </button>}
           </div>
           {entry.id === videoId && <FollowupVideo key={entry.id} user={user} studentId={studentId} classPath={classPath}

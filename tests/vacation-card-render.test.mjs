@@ -30,12 +30,15 @@ test('el portal del alumno conserva la bitácora y Mi seguimiento en todos los t
     { title: 'Recurso antiguo de Elia', url: 'https://example.test/antiguo.pdf' },
     { title: 'Recurso protegido antiguo', protectedFileId: 'original' }
   ];
-  const options = { clase: { refPath, subject: 'Guitarra', notes: 'Practicar el acompañamiento.', resources }, resources, expanded: true };
+  const notes = 'Practicar el acompañamiento.\n\nRevisar el ritmo.';
+  const options = { clase: { refPath, subject: 'Guitarra', notes, resources }, resources, expanded: true };
 
   for (const variant of ['dark', 'frozen', 'holidayRed', 'holidayPurple']) {
     const markup = renderToStaticMarkup(renderPanel({ ...options, variant, hasNotes: true, hasPersonalFollowup: true }));
     assert.match(markup, /Tareas de la semana/);
-    assert.match(markup, /Practicar el acompañamiento/);
+    assert.ok(markup.includes(notes));
+    assert.match(markup, /class="text-left"><h4/);
+    assert.match(markup, /<p class="[^"]*bg-\[#fdfcf8\][^"]*text-slate-800[^"]*whitespace-pre-wrap/);
     assert.match(markup, /Mi seguimiento/);
     assert.ok(markup.includes(`data-clase="${refPath}"`));
     assert.doesNotMatch(markup, /Recursos de la clase|Recurso (antiguo|protegido antiguo)|antiguo\.pdf/);

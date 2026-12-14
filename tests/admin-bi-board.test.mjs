@@ -21,16 +21,17 @@ walk(ast);
 // Read the real portal calculations rather than maintaining a test implementation.
 const evaluate = (name, context) => vm.runInNewContext(`(${source.slice(...declarations.get(name).range)})`, context);
 const teachers = {};
-for (const name of ['cleanTeacherDisplayName', 'normalizeTeacherKey', 'isSameTeacher', 'getAttendanceRecordVersion', 'dedupeAttendanceRecords']) {
+for (const name of ['cleanTeacherDisplayName', 'normalizeTeacherKey', 'isSameTeacher', 'getAttendanceRecordVersion', 'dedupeAttendanceRecords',
+  'normalizeConfigId', 'findCenterByValue', 'getLegacyCenterHolidays']) {
   // teachersPayroll has a separate local normalizer; use the portal-level declaration.
   const declaration = ast.body.flatMap(node => node.declarations || []).find(node => node.id.name === name);
   assert.ok(declaration, name);
   teachers[name] = vm.runInNewContext(`(${source.slice(...declaration.init.range)})`, teachers);
 }
-const calculate = (records, rate = 23.84, biMonthlySnapshots = []) => evaluate('currentMonthAvoidedCompanyCost', {
+const calculate = (records, rate = 23.84, biMonthlySnapshots = [], { centers = [], calendar = {} } = {}) => evaluate('currentMonthAvoidedCompanyCost', {
   useMemo: callback => callback(),
   uniqueAttendanceRecords: teachers.dedupeAttendanceRecords(records),
-  currentMonthStartStr: '2026-11-01', settings: { costeEmpresa: rate }, biMonthlySnapshots, ...teachers
+  currentMonthStartStr: '2026-11-01', settings: { costeEmpresa: rate, ...calendar }, centers, biMonthlySnapshots, ...teachers
 });
 
 test('BI excluye horas, importe y motivos de Paco sin perder registros de otros docentes', () => {
@@ -58,6 +59,25 @@ test('BI muestra cero si solo hay horas de Paco y conserva el coste por hora con
   assert.equal(calculate(records, 30).amount, 15);
   assert.equal(calculate(records, 0).amount, 0);
   assert.equal(calculate(records, 40, [{ month: '2026-11', avoidedCompanyCost: { companyHourlyCost: 30 } }]).amount, 15);
+});
+
+test('el ahorro del mes excluye festivos generales y locales según la sede de cada registro', () => {
+  const result = calculate([
+    { classId: 'generalg', date: '2026-11-02', teacher: 'Sara', centerId: 'reus', isRenounced: true, duration: 60 },
+    { classId: 'general2', date: '2026-11-02', teacher: 'Sara', isNonComputable: true, duration: 90 },
+    { classId: 'reus1', date: '2026-11-03', teacher: 'Sara', centerId: 'reus', isRenounced: true, duration: 60 },
+    { classId: 'reus2', date: '2026-11-03', teacher: 'Sara', sede: 'Reus Centre', isNonComputable: true, duration: 60 },
+    { classId: 'tarragona1', date: '2026-11-03', teacher: 'Sara', sede: 'Tarragona', isNonComputable: true,
+      nonComputableReason: 'sin_alumnos', duration: 45 },
+    { classId: 'legacy', date: '2026-11-04', teacher: 'Sara', sede: 'Vila-seca', isRenounced: true, duration: 60 }
+  ], 24, [], {
+    centers: [{ id: 'reus', name: 'Reus', aliases: ['Reus Centre'], holidays: ['2026-11-03'] }],
+    calendar: { festivos: ['2026-11-02'], centerHolidays: { 'vila-seca': ['2026-11-04'] } }
+  });
+  assert.equal(result.records, 1);
+  assert.equal(result.hours, 0.75);
+  assert.equal(result.amount, 18);
+  assert.deepEqual(Object.entries(result.byReason), [['sin_alumnos', 1]]);
 });
 
 test('el ahorro del mes conserva el cálculo automático y refleja los ajustes positivos y negativos', () => {

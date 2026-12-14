@@ -7,10 +7,11 @@ const button = 'rounded-xl border border-zinc-200 px-3 py-2 text-sm font-bold te
 const statusButton = 'min-h-11 rounded-lg px-3 py-2 text-sm font-bold text-slate-600 hover:bg-white hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700 aria-pressed:bg-slate-900 aria-pressed:text-white aria-pressed:shadow-sm aria-pressed:hover:bg-slate-800 aria-pressed:hover:text-white disabled:cursor-wait';
 const field = 'w-full rounded-xl border border-zinc-200 bg-white p-3 text-sm text-slate-800';
 const panel = 'space-y-4 rounded-2xl border border-zinc-200 bg-white p-4 text-left text-slate-800';
-const formatDate = value => new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value));
+const formatDate = value => Number.isFinite(Date.parse(value))
+  ? new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value)) : '';
 const isPilotVideo = entry => Boolean(learningMigrationClassPath && entry.resourceType?.startsWith('video/'));
 
-export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false, allowAdd = false, onTasksChange }) {
+export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false, allowAdd = false, onTasksChange, crm = false }) {
   const [params, setParams] = useState(null);
   const [entries, setEntries] = useState([]);
   const [cursor, setCursor] = useState('');
@@ -27,7 +28,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
     setError('');
     const next = { studentId, classPath, enrollmentPath, subject, archived };
     try {
-      const data = await requestFollowup(user, { ...next, action: 'list', cursor: pageCursor }, signal);
+      const data = await requestFollowup(user, { ...next, action: crm ? 'crmList' : 'list', cursor: pageCursor }, signal);
       if (signal?.aborted) return;
       setParams(next);
       setEntries(items => pageCursor ? [...items, ...data.entries] : data.entries);
@@ -37,7 +38,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
     } finally {
       if (!signal?.aborted) setBusy(false);
     }
-  }, [user, studentId, classPath, enrollmentPath, subject]);
+  }, [user, studentId, classPath, enrollmentPath, subject, crm]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -112,7 +113,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
 
   return (
     <section className={panel}>
-      <h3 className="font-black">{classPath ? 'Seguimiento individual' : 'Mi seguimiento'}</h3>
+      {!crm && <h3 className="font-black">{classPath ? 'Seguimiento individual' : 'Mi seguimiento'}</h3>}
       <div className="flex flex-wrap gap-2">
         <div role="group" aria-label="Estado de las tareas" className="grid w-full max-w-sm grid-cols-2 gap-1 rounded-xl bg-zinc-100 p-1">
           <button type="button" className={statusButton} disabled={busy} aria-pressed={params?.archived === false} onClick={() => load(false)}>Pendientes</button>
@@ -133,9 +134,9 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
       <ul className="divide-y divide-zinc-200">
         {entries.map(entry => <li key={entry.id} className="space-y-2 py-3">
           <p className="font-bold">{entry.title}</p>
-          <p className="text-xs text-zinc-600">{entry.author} · {formatDate(entry.createdAt)}</p>
+          <p className="text-xs text-zinc-600">{[entry.author, formatDate(entry.createdAt)].filter(Boolean).join(' · ')}</p>
           {entry.notes && <p className="whitespace-pre-wrap break-words text-sm">{entry.notes}</p>}
-          <div className="flex flex-wrap gap-2">
+          {!crm && <div className="flex flex-wrap gap-2">
             {entry.resourceType && entry.id !== videoId && <button type="button" className={button} onClick={() => {
               setError('');
               if (isPilotVideo(entry)) {
@@ -148,7 +149,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
             {classPath && (!readOnly || allowArchive) && <button type="button" className={button} disabled={busy} onClick={() => archive(entry)}>
               {entry.archivedAt ? 'Volver a pendientes' : 'Pasar a Repaso'}
             </button>}
-          </div>
+          </div>}
           {entry.id === videoId && <FollowupVideo key={entry.id} user={user} studentId={studentId} classPath={classPath}
             enrollmentPath={enrollmentPath} subject={subject} entry={entry} onClose={() => setVideoId('')} />}
         </li>)}

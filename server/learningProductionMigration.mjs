@@ -253,8 +253,18 @@ export function migrationStore(config, fetchDocument, {
       }
     }))),
     classEntries: entries,
-    async list(path, limit, cursor, archived, classPath) {
+    async listSubjects(studentId) {
+      const student = await read(`${studentPrefix}${studentId}`);
+      const legacy = Array.isArray(student?.learningClassMigration) ? student.learningClassMigration : [];
+      const subjects = legacy.filter(item => isLearningClass(item.classPath) && resolveEntry(studentId, item))
+        .map(item => item.instrument);
+      if (!queryTasks) return subjects;
+      const tasks = await queryTasks(studentId, 'kind', 'task', ['instrument', 'withdrawnAt']);
+      return [...subjects, ...tasks.filter(task => !task.withdrawnAt).map(task => task.instrument)];
+    },
+    async list(path, limit, cursor, archived, classPath, qualifyLegacyIds = false) {
       const sorted = (await entries(path, classPath)).filter(item => Boolean(item.archivedAt) === archived)
+        .map(item => qualifyLegacyIds && !item.id.includes('~') ? { ...item, id: `${classScope(item.classPath)}~${item.id}` } : item)
         .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
       const cursorIndex = cursor ? sorted.findIndex(item => item.id === cursor) : -1;
       if (cursor && cursorIndex < 0) throw new LearningError(400, 'Página no válida.');

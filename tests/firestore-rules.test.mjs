@@ -506,6 +506,12 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       assert.equal((await assertSucceeds(getDocs(byClass(teacher)))).size, 1);
       await assertFails(getDocs(byClass(otherTeacher)));
       await assertSucceeds(getDocs(query(collection(owner, tasks), where('subjectKey', '==', entry.subjectKey))));
+      const admin = authenticated(testEnv, ADMIN);
+      const byKind = db => query(collection(db, tasks), where('kind', '==', 'task'));
+      assert.equal((await assertSucceeds(getDocs(byKind(admin)))).size, 1);
+      assert.equal((await assertSucceeds(getDocs(query(collection(admin, tasks), where('subjectKey', '==', entry.subjectKey))))).size, 1);
+      await assertFails(getDocs(byKind(otherStudent)));
+      await assertFails(getDocs(byKind(teacher)));
       await assertFails(updateDoc(doc(owner, task), { archivedAt }));
       await assertFails(updateDoc(doc(otherTeacher, task), { archivedAt }));
       await assertFails(updateDoc(doc(teacher, task), { title: 'Manipulado', archivedAt }));

@@ -45,6 +45,64 @@ const after = `${root}/users/luis/recurringClasses/tarragona`;
 const personPath = `${root}/students/alumno`;
 const entries = `${personPath}/learningProfiles/Z3VpdGFycmE/learningEntries`;
 
+test('el CRM consulta por ficha e instrumento las tareas nuevas y migradas en su estado actual', async () => {
+  const createdAt = '2026-12-09T12:00:00.000Z';
+  const pending = { id: 'hoja', scope: 'ana~reus', kind: 'task', subjectKey: 'Z3VpdGFycmE',
+    instrument: 'Guitarra', title: 'Hoja nueva', createdAt, archivedAt: '' };
+  const legacy = { id: 'escalas', classPath: before, instrument: 'Guitarra', title: 'Escalas', createdAt, archivedAt: '' };
+  const archive = { id: legacy.id, scope: pending.scope, kind: 'archive', subjectKey: pending.subjectKey, archivedAt: createdAt };
+  const rows = new Map([
+    [personPath, { globalStatus: 'baja', email: 'familia@example.com', learningClassMigration: [legacy] }],
+    [`${root}/students/hermana`, { email: 'familia@example.com' }]
+  ]);
+  const tasks = {
+    alumno: [
+      pending, archive,
+      { ...pending, id: 'piano', instrument: 'Piano', subjectKey: 'cGlhbm8' },
+      { ...pending, id: 'retirada', instrument: 'Batería', withdrawnAt: createdAt }
+    ],
+    hermana: [{ ...pending, id: 'otra-ficha', title: 'Tarea de la hermana' }]
+  };
+  const reads = [];
+  const migration = {
+    classPath: before, files: new Map([[legacy.id, { fileId: 'original-privado', resourceType: 'application/pdf' }]])
+  };
+  const store = migrationStore(migration, async path => {
+    reads.push(path);
+    return rows.get(path);
+  }, {
+    queryTasks: async (id, field, value) => (tasks[id] || []).filter(task => task[field] === value)
+  });
+  const handler = createLearningHandler({
+    store, migrationClassPath: before,
+    verifyToken: async uid => ({ uid, email: {
+      admin: 'paco@escuelalosmitos.com', teacher: 'ana@example.com', pupil: 'familia@example.com'
+    }[uid] })
+  });
+  const post = (who, action, changes) => handler(new Request('https://example.test/api/seguimiento', {
+    method: 'POST', headers: who ? { Authorization: `Bearer ${who}` } : {},
+    body: JSON.stringify({ action, studentId: 'alumno', subject: 'Guitarra', archived: false, ...changes })
+  }));
+  for (const action of ['crmSubjects', 'crmList']) {
+    assert.equal((await post(null, action)).status, 401);
+    assert.equal((await post('teacher', action)).status, 403);
+    assert.equal((await post('pupil', action)).status, 403);
+  }
+  assert.deepEqual(reads, []);
+  assert.deepEqual(await (await post('admin', 'crmSubjects')).json(), { subjects: ['Guitarra', 'Piano'] });
+  assert.deepEqual((await (await post('admin', 'crmList')).json()).entries.map(item => item.title), ['Hoja nueva']);
+  const review = await (await post('admin', 'crmList', { archived: true })).json();
+  assert.equal(review.entries[0].title, 'Escalas');
+  assert.equal(review.entries[0].archivedAt, createdAt);
+  assert.equal(review.entries[0].fileId, undefined);
+  assert.equal(review.entries[0].classPath, undefined);
+  assert.equal(review.entries.length, 1);
+  assert.deepEqual((await (await post('admin', 'crmList', { studentId: 'hermana' })).json()).entries.map(item => item.title),
+    ['Tarea de la hermana']);
+  assert.equal((await post('admin', 'crmList', { studentId: 'inexistente' })).status, 403);
+  assert.equal((await post('admin', 'crmList', { subject: '' })).status, 400);
+});
+
 function fixture(pilotStudentId, pilotReadOnly = false) {
   const rows = new Map([
     [personPath, { globalStatus: 'activo', classes: ['reus'] }],

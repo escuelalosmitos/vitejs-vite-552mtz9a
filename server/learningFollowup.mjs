@@ -408,6 +408,24 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
         'Set-Cookie': `${sessionCookie}=; Max-Age=0; Path=/api/seguimiento; HttpOnly; Secure; SameSite=Strict`
       });
       const user = await identify(request, media);
+      if (!media && ['crmSubjects', 'crmList'].includes(params.action)) {
+        const { studentId, subject, archived, cursor, action } = params;
+        if (user.email !== 'paco@escuelalosmitos.com' || pilotReadOnly
+          || (pilotStudentId && studentId !== pilotStudentId)) throw denied();
+        if (!validId(studentId)) throw invalid();
+        if (!await store.get(studentPath(studentId))) throw denied();
+        if (action === 'crmSubjects') {
+          const subjects = new Map();
+          for (const value of await store.listSubjects(studentId)) {
+            const key = normalize(value);
+            if (typeof value === 'string' && key && key.length <= 100 && !subjects.has(key)) subjects.set(key, value.trim());
+          }
+          return reply({ subjects: [...subjects.values()].sort((left, right) => left.localeCompare(right, 'es')) });
+        }
+        if (typeof subject !== 'string' || !normalize(subject) || subject.length > 100 || typeof archived !== 'boolean') throw invalid();
+        const page = await store.list(entriesPath(studentId, subject), pageSize, cursor, archived, undefined, true);
+        return reply({ entries: page.items.map(publicEntry), cursor: page.cursor });
+      }
       const sessionRequested = !media && params.action === 'session';
       if (sessionRequested && params.entryId === undefined) return fileSession(user);
       if (sessionRequested && !migrationClassPath) throw denied();

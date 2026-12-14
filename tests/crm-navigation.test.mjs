@@ -44,6 +44,14 @@ test('la ficha seleccionada aparece una sola vez en Alumnos y desaparece en el r
   assert.equal(renderedDossiers('students', null), 0);
   assert.equal(renderedDossiers('students', { id: 'alumno-prueba' }), 1);
 });
+
+test('Seguimiento aparece entre Historial y Retos musicales y recibe la ficha seleccionada por ID', () => {
+  const sections = source.match(/const sectionOptions = \[([\s\S]*?)\];/)?.[1] || '';
+  assert.deepEqual([...sections.matchAll(/label: '([^']+)'/g)].map(([, label]) => label), [
+    'Resumen', 'Recuperaciones', 'Trámites', 'Comunicación', 'Historial', 'Seguimiento', 'Retos musicales'
+  ]);
+  assert.match(source, /section === 'learning-followup' && <AdminStudentLearningFollowup key=\{student.id\} user=\{user\} studentId=\{student.id\}/);
+});
 test('el número de contacto es opcional, conserva prefijos y abre únicamente el chat correspondiente', () => {
   assert.equal(normalizeContactPhone(''), '');
   assert.equal(normalizeContactPhone('612 000 123'), '+34612000123');

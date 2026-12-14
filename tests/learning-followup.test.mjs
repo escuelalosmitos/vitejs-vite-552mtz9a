@@ -716,7 +716,7 @@ test('el seguimiento en paralelo verifica la matrícula vigente y sirve la copia
   assert.equal((await handler(media('school-pupil', 'alumno'))).status, 403);
 });
 
-test('el profesorado asigna, archiva y restaura tareas propias durante la convivencia con recursos por clase', async () => {
+test('el profesorado asigna, corrige destinatarios y retira tareas nuevas durante la convivencia con recursos por clase', async () => {
   const active = `${root}/users/elia/recurringClasses/grupo`;
   const transfer = `${root}/users/paco/recurringClasses/grupo`;
   const legacy = { id: 'hoja-anterior', classPath: active, source: 'school-import',
@@ -743,6 +743,8 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
   const schoolImport = readSchoolImport(JSON.stringify([{ id: 'copia', fileId: 'protegida', mimeType: 'application/pdf' }]));
   const read = async path => rows.get(path) || null;
   const proof = { fileId: 'archivo-nuevo', mimeType: 'application/pdf', sharedDriveId: 'profesorado', fileVersion: '2' };
+  const replacementProof = { ...proof, fileId: 'archivo-corregido', fileVersion: '3' };
+  const fileProofs = new Map([[proof.fileId, proof], [replacementProof.fileId, replacementProof]]);
   const opts = {
     schoolFollowup: true, schoolAssignments: true, schoolImport, sealKey: 'b'.repeat(64),
     queryTasks: async (studentId, field, value) => [...rows].filter(([path, data]) =>
@@ -765,13 +767,17 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
     now: () => new Date('2026-12-11T12:00:00Z'),
     verifyToken: async name => ({ uid: name, email: teachers[name] || students[name][1] }),
     drive: {
-      async verifyNew(id) { assert.equal(id, proof.fileId); return { mimeType: proof.mimeType, proof }; },
+      async verifyNew(id) {
+        const checked = fileProofs.get(id);
+        if (!checked) throw new LearningError(422, 'El archivo no está en la unidad autorizada.');
+        return { mimeType: checked.mimeType, proof: checked };
+      },
       async check(id, storedProof) {
-        assert.ok(['protegida', proof.fileId].includes(id));
-        if (id === proof.fileId) assert.deepEqual(storedProof, proof);
+        assert.ok(id === 'protegida' || fileProofs.has(id));
+        if (fileProofs.has(id)) assert.deepEqual(storedProof, fileProofs.get(id));
         return { mimeType: 'application/pdf' };
       },
-      async open() { return new Response('%PDF-1.7'); }
+      async open(id) { return new Response(`%PDF-1.7 ${id}`); }
     }
   })(new Request(`https://example.test/api/seguimiento${method === 'GET' ? `?${new URLSearchParams(values)}` : ''}`, {
     method, headers: { Authorization: `Bearer ${uid}` }, ...(method === 'POST' && { body: JSON.stringify(values) })
@@ -807,10 +813,15 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
   assert.equal((await send('teacher', { ...archiveGroup, entryId: personalId, targetStudentIds: ['alumno', 'otro'] })).status, 404);
   assert.equal((await list('school-pupil', 'alumno', true)).entries.length, 0);
   assert.equal((await send('teacher', { ...archiveGroup, targetStudentIds: ['alumno', 'futuro'] })).status, 403);
-  assert.deepEqual((await (await send('teacher', listGroup)).json()).tasks, [{
-    id: classTaskId, title: 'Practicar', createdAt: '2026-12-11T12:00:00.000Z',
-    students: [{ id: 'alumno', archived: false }, { id: 'otro', archived: false }]
-  }]);
+  const managed = () => send('teacher', listGroup).then(response => response.json());
+  const initial = await managed();
+  assert.deepEqual(initial.eligibleStudentIds, ['alumno', 'otro']);
+  assert.deepEqual(initial.tasks.map(task => [task.id, task.title, task.students]), [
+    [classTaskId, 'Practicar', [{ id: 'alumno', archived: false }, { id: 'otro', archived: false }]],
+    [personalId, 'Hoja nueva', [{ id: 'alumno', archived: false }]]
+  ]);
+  assert.equal(initial.tasks[0].edit.notes, 'Dos vueltas');
+  assert.match(initial.tasks[1].edit.version, /^[a-f0-9]{64}$/);
   assert.deepEqual(await (await send('teacher', archiveGroup)).json(), { count: 1 });
   assert.deepEqual(await (await send('teacher', archiveGroup)).json(), { count: 1 });
   assert.deepEqual((await list('school-pupil', 'alumno', true)).entries.map(entry => entry.id), [classTaskId]);
@@ -823,6 +834,7 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
   rows.get(`${root}/students/otro`).learningClassMigration = [{ ...legacy }];
   const tasksAfterImport = (await (await send('teacher', listGroup)).json()).tasks;
   assert.ok(tasksAfterImport.some(task => task.id === legacy.id && task.students.length === 2));
+  assert.equal(tasksAfterImport.find(task => task.id === legacy.id).edit, undefined);
   assert.equal((await send('teacher', { ...archiveGroup, entryId: legacy.id, targetStudentIds: ['otro'] })).status, 200);
   assert.deepEqual((await list('another-pupil', 'otro', true)).entries.map(entry => entry.id), [legacy.id]);
   assert.deepEqual((await list('school-pupil', 'alumno', true)).entries, []);
@@ -843,8 +855,59 @@ test('el profesorado asigna, archiva y restaura tareas propias durante la conviv
   assert.equal((await send('school-pupil', { ...media, entryId: proof.fileId }, 'GET')).status, 403);
   assert.equal((await send('school-pupil', media, 'GET')).status, 200);
   assert.equal((await send('another-pupil', { ...media, studentId: 'otro' }, 'GET')).status, 403);
-  student.globalStatus = 'baja';
+
+  assert.equal((await send('teacher', archive)).status, 200);
+  const getVersion = async () => (await managed()).tasks.find(task => task.id === personalId)?.edit.version;
+  const edit = { action: 'editAssignment', classPath: active, entryId: personalId, version: await getVersion(),
+    title: 'Hoja corregida', notes: 'Se trabaja despacio', targetStudentIds: ['alumno', 'otro'],
+    url: 'https://drive.google.com/file/d/archivo-corregido/view' };
+  assert.equal((await send('school-pupil', edit)).status, 403);
+  assert.equal((await send('unrelated', edit)).status, 403);
+  assert.equal((await send('teacher', { ...edit, entryId: legacy.id })).status, 400);
+  assert.equal((await send('teacher', { ...edit, targetStudentIds: ['alumno', 'futuro'] })).status, 403);
+  assert.equal((await send('teacher', { ...edit, url: 'https://drive.google.com/file/d/publico/view' })).status, 422);
+  assert.equal((await send('teacher', edit)).status, 200);
+  assert.equal((await send('teacher', edit)).status, 409);
+
+  const archived = (await list('school-pupil', 'alumno', true)).entries.find(entry => entry.id === personalId);
+  const added = (await list('another-pupil', 'otro')).entries.find(entry => entry.id === personalId);
+  assert.equal(archived.title, 'Hoja corregida');
+  assert.equal(archived.notes, 'Se trabaja despacio');
+  assert.ok(archived.archivedAt);
+  assert.equal(added.title, archived.title);
+  assert.equal(added.archivedAt, '');
+  assert.equal('driveProof' in added, false);
+  assert.equal((await (await send('school-pupil', media, 'GET')).text()), '%PDF-1.7 archivo-corregido');
+  const otherMedia = { ...media, studentId: 'otro', enrollmentPath: active };
+  assert.equal((await (await send('another-pupil', otherMedia, 'GET')).text()), '%PDF-1.7 archivo-corregido');
+
+  const moved = await send('teacher', { ...edit, version: await getVersion(), targetStudentIds: ['otro'], url: '' });
+  assert.deepEqual(await moved.json(), { count: 1 });
+  assert.equal((await list('school-pupil', 'alumno', true)).entries.some(entry => entry.id === personalId), false);
   assert.equal((await send('school-pupil', media, 'GET')).status, 403);
+  assert.equal((await send('teacher', archive)).status, 404);
+  assert.equal((await (await send('another-pupil', otherMedia, 'GET')).text()), '%PDF-1.7 archivo-corregido');
+  const withdrawal = { action: 'withdrawAssignment', classPath: active, entryId: personalId, version: await getVersion() };
+  assert.equal((await send('unrelated', withdrawal)).status, 403);
+  assert.deepEqual(await (await send('teacher', withdrawal)).json(), { count: 1 });
+  assert.equal((await send('teacher', withdrawal)).status, 409);
+  assert.equal((await list('another-pupil', 'otro')).entries.some(entry => entry.id === personalId), false);
+  assert.equal((await send('another-pupil', otherMedia, 'GET')).status, 403);
+  assert.equal((await managed()).tasks.some(task => task.id === personalId), false);
+  assert.deepEqual(classData.resources, [legacyResource]);
+  assert.deepEqual(student.learningClassMigration, [legacy]);
+
+  classData.studentIds = classData.studentIds.filter(id => id !== 'alumno');
+  classData.students = classData.students.filter(seat => seat.id !== 'alumno');
+  const stayingTask = (await managed()).tasks.find(task => task.id === classTaskId);
+  assert.deepEqual(stayingTask.students, [{ id: 'otro', archived: false }]);
+  const withdrawFromCurrentClass = { ...withdrawal, entryId: classTaskId, version: stayingTask.edit.version };
+  assert.deepEqual(await (await send('teacher', withdrawFromCurrentClass)).json(), { count: 1 });
+  assert.equal((await list('another-pupil', 'otro')).entries.some(entry => entry.id === classTaskId), false);
+  assert.ok((await list('school-pupil', 'alumno', false, transfer)).entries.some(entry => entry.id === classTaskId));
+
+  student.globalStatus = 'baja';
+  assert.equal((await send('school-pupil', { ...media, entryId: legacy.id }, 'GET')).status, 403);
 });
 test('Profesorado comprueba el identificador de la unidad del archivo real', async () => {
   const driveId = 'profesorado';

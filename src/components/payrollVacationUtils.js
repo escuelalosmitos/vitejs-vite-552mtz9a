@@ -1,3 +1,6 @@
+import { recoveryClassOccurs, recoverySessionOccupancy } from './recoveryCapacityUtils.js';
+import { isCalendarDate } from './vacationChallengeUtils.js';
+
 const normalizeNumber = (value, fallback = 0) => {
   const parsed = Number(String(value ?? '').replace(',', '.'));
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -22,6 +25,50 @@ export const getLocalDayOfWeekFromDate = dateString => {
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed.getDay();
 };
+
+export function calculateHolidaySavings({
+  targetMonth, holidayDates, classes, getSchedule, isHoliday, isPaidTeacher,
+  students, maintenancePeriods, temporaryRelocations
+}) {
+  const dates = new Set(holidayDates.map(normalizeDate)
+    .filter(date => date.startsWith(`${targetMonth}-`) && isCalendarDate(date)));
+  if (dates.size === 0) return { hours: 0, sessions: 0 };
+
+  const distinctClasses = new Map();
+  for (const classData of classes) {
+    const key = classData.refPath || classData.id;
+    if (key) distinctClasses.set(String(key), classData);
+  }
+  const classCountsById = new Map();
+  for (const { id } of distinctClasses.values()) {
+    const key = String(id);
+    classCountsById.set(key, (classCountsById.get(key) || 0) + 1);
+  }
+  const occupancyOptions = {
+    students,
+    maintenancePeriods,
+    temporaryRelocations: temporaryRelocations.map(relocation => ({
+      ...relocation,
+      sourceClassId: classCountsById.get(String(relocation.sourceClassId)) > 1 ? '' : relocation.sourceClassId,
+      targetClassId: classCountsById.get(String(relocation.targetClassId)) > 1 ? '' : relocation.targetClassId
+    }))
+  };
+  let minutes = 0;
+  let sessions = 0;
+  for (const date of dates) {
+    for (const classData of distinctClasses.values()) {
+      const schedule = getSchedule(classData, date);
+      if (!isPaidTeacher(schedule.teacher) || !isHoliday(schedule, date) || !recoveryClassOccurs(schedule, date)) continue;
+      if (!recoverySessionOccupancy(schedule, date, occupancyOptions).count) continue;
+
+      const duration = normalizeNumber(schedule.duration || 60, 60);
+      if (duration <= 0) continue;
+      minutes += duration;
+      sessions++;
+    }
+  }
+  return { hours: minutes / 60, sessions };
+}
 
 /**
  * Calcula las vacaciones retribuidas con el mismo criterio para Admin y Teacher.

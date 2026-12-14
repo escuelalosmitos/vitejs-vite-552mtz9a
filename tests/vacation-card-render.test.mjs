@@ -49,6 +49,68 @@ test('el portal del alumno conserva la bitácora y Mi seguimiento en todos los t
   assert.equal(renderPanel(options), null);
 });
 
+test('las dos entradas comparten el formulario de tarea y el seguimiento individual oculta la lista al abrirlo', async () => {
+  const compile = async (source, name, context = {}) => {
+    const { code } = await transformWithOxc(source, 'followup-form.jsx');
+    return vm.runInNewContext(`(() => { ${code}; return ${name}; })()`, {
+      require(module) { assert.equal(module, 'react/jsx-runtime'); return jsxRuntime; },
+      ...context
+    });
+  };
+  const withoutImports = source => source.replace(/^import .*$/gm, '').replace('export default function', 'function');
+  const fields = await readFile('src/components/LearningTaskForm.jsx', 'utf8');
+  const LearningTaskForm = await compile(withoutImports(fields), 'LearningTaskForm');
+  const followup = await readFile('src/components/StudentLearningFollowup.jsx', 'utf8');
+  const panel = async writing => {
+    const entry = { id: 'existente', title: 'Tarea ya asignada', author: 'Profesor', createdAt: '2026-12-14T12:00:00Z' };
+    const slots = [{ archived: false }, [entry], 'pagina-2', false, '', writing, 'solicitud', ''];
+    let slot = 0;
+    const View = await compile(withoutImports(followup), 'StudentLearningFollowup', {
+      useState: () => [slots[slot++], () => {}],
+      useCallback: callback => callback, useEffect() {}, LearningTaskForm, learningMigrationClassPath: ''
+    });
+    return renderToStaticMarkup(createElement(View, { classPath: 'guitarra', allowAdd: true }));
+  };
+  const teacherSource = await readFile('src/components/TeacherPortal.jsx', 'utf8');
+  const ast = parse(teacherSource, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true }, range: true });
+  const teacher = ast.body.find(node => node.type === 'ExportDefaultDeclaration').declaration;
+  const section = teacher.body.body.flatMap(node => node.declarations || [])
+    .find(node => node.id.name === 'renderClassResourcesSection');
+  const teacherContext = {
+    currentSession: { refPath: 'guitarra', resources: [] },
+    getResourceAssignableStudents: () => [{ id: 'a', name: 'Alumna de prueba' }],
+    resourceForm: { targetScope: 'students', targetStudentIds: ['a'], title: '', notes: '', url: '', type: 'pdf' },
+    showResourceForm: true, isSavingResource: false, groupTasksVersion: 0, user: {},
+    canAssignToFollowup: true, usePersonalResource: true, useLearningTaskForm: true,
+    migrationResourceClass: true, personalResourceClass: true, learningSchoolFollowup: true,
+    CLASS_RESOURCE_TYPES: [{ value: 'pdf', label: 'PDF' }], LearningTaskForm,
+    LinkIcon: () => null, PlusCircle: () => null, X: () => null, ClassLearningGroupTasks: () => null,
+    openNewResourceForm() {}, resetResourceForm() {}, saveClassResource() {}
+  };
+  const groupPanel = await compile(`const section = ${teacherSource.slice(...section.init.range)};`, 'section', teacherContext);
+  const groupMarkup = renderToStaticMarkup(groupPanel());
+  const normalMarkup = await panel(false);
+  const individualMarkup = await panel(true);
+  for (const markup of [individualMarkup, groupMarkup]) {
+    assert.deepEqual([...markup.matchAll(/name="(title|notes|url)"/g)].map(match => match[1]), ['title', 'notes', 'url']);
+    assert.match(markup, /Enlace \(opcional\)/);
+    assert.match(markup, /Guardar tarea/);
+    assert.doesNotMatch(markup, /Tipo<|Notas internas/);
+  }
+  assert.match(groupMarkup, /Toda la clase · Mi seguimiento/);
+  assert.match(groupMarkup, /Alumna de prueba/);
+  assert.doesNotMatch(individualMarkup, /Destinatario|Tarea ya asignada|Ver más|>Pendientes</);
+  assert.match(normalMarkup, /Tarea ya asignada/);
+  assert.match(normalMarkup, /Ver más/);
+  assert.doesNotMatch(normalMarkup, /Guardar tarea/);
+
+  const teachersOnly = await compile(`const section = ${teacherSource.slice(...section.init.range)};`, 'section', {
+    ...teacherContext, resourceForm: { ...teacherContext.resourceForm, targetScope: 'teachers' },
+    useLearningTaskForm: false, usePersonalResource: false
+  });
+  assert.match(renderToStaticMarkup(teachersOnly()), /Tipo<\/label>/);
+});
+
 test('la tarjeta real se renderiza compacta con dos desplegables, sin contador ni previsualización', async () => {
   const server = await createServer({ server: { middlewareMode: true }, optimizeDeps: { noDiscovery: true, include: [] }, appType: 'custom', logLevel: 'error' });
   try {

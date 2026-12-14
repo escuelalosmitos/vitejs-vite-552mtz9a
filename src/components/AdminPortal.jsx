@@ -13,7 +13,7 @@ import {
 import { collection, doc, setDoc, updateDoc, deleteDoc, deleteField, onSnapshot, collectionGroup, writeBatch, getDoc, getDocs, getDocFromServer, getDocsFromServer, query, where, orderBy, limit, startAfter, runTransaction, Timestamp, arrayRemove } from 'firebase/firestore';
 import { deleteObject, getBlob, ref as storageRef } from 'firebase/storage';
 import { buildMitoboxReservationId, buildMitoboxSlotId, calculateMitoboxAvailability, isActiveMitoboxReservation } from './mitoboxUtils';
-import { calculateVacationPayroll } from './payrollVacationUtils';
+import { calculateHolidaySavings, calculateVacationPayroll } from './payrollVacationUtils';
 import { MITOLOCKER_MODES, hasIndependentServices, getMitolockerMode, mitolockerPatch, cancelledServiceKeys, serviceCancellationPatch, fixedServiceSummary, mitolockerMetrics } from './fixedServicesUtils.js';
 import { mitoboxEvidenceError, mitoboxEarliestActivation, mitoboxMonthlyFee, downloadMitoboxContract, buildMitoboxContractCopy } from './mitoboxContractUtils.js';
 import { recoveryPublicationSignature } from './recoveryCapacityUtils.js';
@@ -2309,6 +2309,23 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     settings.festivosTarragona,
     settings.festivosReus
   ]);
+  const payrollHolidays = useMemo(() => {
+    const globalDates = new Set(settings.festivos || []);
+    const dates = uniqueStrings([
+      ...globalDates, ...centers.flatMap(center => center.holidays || []),
+      ...(settings.festivosTarragona || []), ...(settings.festivosReus || []),
+      ...Object.values(settings.centerHolidays || {}).flat()
+    ]);
+    const isHoliday = (item, date = String(item.date || '').trim().slice(0, 10)) => {
+      if (globalDates.has(date)) return true;
+      const center = findCenterByValue(centers, item.centerId) || findCenterByValue(centers, item.sede);
+      const localDates = center?.holidays || getLegacyCenterHolidays({ id: item.centerId || item.sede }, settings);
+      return localDates.includes(date);
+    };
+    return { dates, isHoliday };
+  }, [centers, settings]);
+  const attendanceOutsideHolidays = useMemo(() => uniqueAttendanceRecords.filter(record => !payrollHolidays.isHoliday(record)),
+    [uniqueAttendanceRecords, payrollHolidays]);
   const activeCenters = useMemo(() => {
     return centers.filter(center => center.status === 'active');
   }, [centers]);
@@ -5042,25 +5059,34 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     const savedRate = biMonthlySnapshots.find(snapshot => (snapshot.month || snapshot.id) === month)?.avoidedCompanyCost?.companyHourlyCost;
     const companyHourlyCost = typeof savedRate === 'number' && Number.isFinite(savedRate) && savedRate >= 0
       ? savedRate : Math.max(0, Number(settings.costeEmpresa) || 0);
-    const globalHolidays = new Set(settings.festivos || []);
-    const records = uniqueAttendanceRecords.filter(record => {
-      const date = String(record.date || '').slice(0, 10);
-      if (!date.startsWith(month) || globalHolidays.has(date)
-        || (record.isRenounced !== true && record.isNonComputable !== true)
-        || isSameTeacher(record.teacher, 'Paco')) return false;
-
-      const center = findCenterByValue(centers, record.centerId) || findCenterByValue(centers, record.sede);
-      const localHolidays = center?.holidays || getLegacyCenterHolidays({ id: record.centerId || record.sede }, settings);
-      return !localHolidays.includes(date);
+    const holidaySavings = calculateHolidaySavings({
+      targetMonth: month, holidayDates: payrollHolidays.dates, classes: allClasses,
+      getSchedule: (classData, date) => isPunctualClass(classData) ? classData : getEffectiveClassForDate(classData, date),
+      isHoliday: payrollHolidays.isHoliday,
+      isPaidTeacher: teacher => {
+        const key = normalizeTeacherKey(teacher);
+        return Boolean(key && key !== 'paco' && key !== 'sin asignar');
+      },
+      students, maintenancePeriods, temporaryRelocations
     });
-    const hours = records.reduce((sum, record) => sum + ((Number(String(record.duration || 60).replace(',', '.')) || 60) / 60), 0);
+    const records = attendanceOutsideHolidays.filter(record => (
+      String(record.date || '').startsWith(`${month}-`)
+      && (record.isRenounced === true || record.isNonComputable === true)
+      && !isSameTeacher(record.teacher, 'Paco')
+    ));
+    const hours = records.reduce((sum, record) => sum + ((Number(String(record.duration || 60).replace(',', '.')) || 60) / 60), holidaySavings.hours);
     const byReason = records.reduce((acc, record) => {
       const reason = record.nonComputableReason || 'sin_motivo';
       acc[reason] = (acc[reason] || 0) + 1;
       return acc;
     }, {});
-    return { records: records.length, hours, amount: hours * companyHourlyCost, companyHourlyCost, byReason };
-  }, [uniqueAttendanceRecords, currentMonthStartStr, settings, centers, biMonthlySnapshots]);
+    if (holidaySavings.sessions > 0) byReason.festivo = (byReason.festivo || 0) + holidaySavings.sessions;
+    return {
+      records: records.length, hours, amount: hours * companyHourlyCost, companyHourlyCost, byReason,
+      holidayHours: holidaySavings.hours, holidaySessions: holidaySavings.sessions
+    };
+  }, [attendanceOutsideHolidays, currentMonthStartStr, settings.costeEmpresa, payrollHolidays, biMonthlySnapshots,
+    allClasses, students, maintenancePeriods, temporaryRelocations, temporaryClassChanges, officialTeacherNameMap]);
 
   const selectedBiSnapshot = biMonthlySnapshots.find(snapshot => snapshot.month === selectedBiHistoryMonth || snapshot.id === selectedBiHistoryMonth) || null;
 
@@ -5109,7 +5135,8 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
   }, [activeTab, avoidedAdjustmentMonth, appId, db, deferredRetryVersion]);
 
   useEffect(() => {
-    if (activeTab !== 'informes' || biSnapshotsStatus !== 'ready' || !currentBusinessIntelligence?.periodStart) return;
+    if (activeTab !== 'informes' || biSnapshotsStatus !== 'ready' || !settingsLoaded || !classesLoaded
+      || !studentsLoaded || !currentBusinessIntelligence?.periodStart) return;
     const month = String(currentBusinessIntelligence.periodStart).slice(0, 7);
     const signature = JSON.stringify({
       month,
@@ -5137,7 +5164,8 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       biSnapshotSaveRef.current = '';
       console.warn('No se pudo guardar la foto mensual de BI:', error);
     });
-  }, [activeTab, appId, db, user?.email, currentBusinessIntelligence, currentMonthAvoidedCompanyCost, biSnapshotsStatus]);
+  }, [activeTab, appId, db, user?.email, currentBusinessIntelligence, currentMonthAvoidedCompanyCost, biSnapshotsStatus,
+    settingsLoaded, classesLoaded, studentsLoaded]);
 
   const ticketStatsByStudent = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
@@ -9528,7 +9556,7 @@ Coordinación Los Mitos.`
       `Ingresos totales estimados: ${money(businessIntelligence.totalIngresos)}`,
       `Coste profesores previsto: ${money(businessIntelligence.costeTotalProfesores)} (solo clases operativas)`,
       ...(biProjectionMode !== 'proyeccion' ? [avoidedAdjustmentStatus === 'ready'
-        ? `Coste empresarial evitado: ${money(displayedAvoidedCompanyCost.amount)} (${automaticHours.toFixed(2)} h automáticas · ${adjustmentHours > 0 ? '+' : ''}${adjustmentHours.toFixed(2)} h de ajustes · ${displayedAvoidedCompanyCost.hours.toFixed(2)} h netas · coste empresa ${money(displayedAvoidedCompanyCost.companyHourlyCost)}/h)`
+        ? `Coste empresarial evitado: ${money(displayedAvoidedCompanyCost.amount)} (${automaticHours.toFixed(2)} h automáticas${displayedAvoidedCompanyCost.holidayHours > 0 ? `, de ellas ${displayedAvoidedCompanyCost.holidayHours.toFixed(2)} h por festivos` : ''} · ${adjustmentHours > 0 ? '+' : ''}${adjustmentHours.toFixed(2)} h de ajustes · ${displayedAvoidedCompanyCost.hours.toFixed(2)} h netas · coste empresa ${money(displayedAvoidedCompanyCost.companyHourlyCost)}/h)`
         : 'Coste empresarial evitado: ajustes del mes pendientes de comprobar.'] : []),
       `Clases operativas: ${businessIntelligence.totalClasesOperativas || 0} · Hibernadas/no computables: ${businessIntelligence.totalClasesHibernadas || 0}`,
       `Horas semanales computables: ${(businessIntelligence.totalHorasSemanalesOperativas || 0).toFixed(1)} · Hibernadas no computadas: ${(businessIntelligence.totalHorasSemanalesHibernadas || 0).toFixed(1)}`,
@@ -12136,7 +12164,7 @@ Coordinación Los Mitos.`
 
   const teachersPayroll = useMemo(() => {
     const targetMonth = selectedPayrollMonth;
-    const thisMonthRecords = uniqueAttendanceRecords.filter(r => (r.date || '').startsWith(targetMonth) && !r.isRenounced);
+    const thisMonthRecords = attendanceOutsideHolidays.filter(r => (r.date || '').startsWith(targetMonth) && !r.isRenounced);
     const thisMonthAdjustments = payrollAdjustments.filter(a => a.month === targetMonth);
     const thisMonthVacationDates = (settings.vacaciones || []).filter(date => String(date || '').startsWith(targetMonth));
     const payroll = {};
@@ -12200,7 +12228,7 @@ Coordinación Los Mitos.`
       if (vacationDay === null) return;
 
       recurringClassesOnly.forEach(classData => {
-        if (Number(classData.dayOfWeek) !== vacationDay || !classData.teacher) return;
+        if (Number(classData.dayOfWeek) !== vacationDay || !classData.teacher || payrollHolidays.isHoliday(classData, vacationDate)) return;
 
         const hasActiveStudentThatDate = (classData.students || []).some(studentEntry => {
           const studentInfo = studentById.get(studentEntry.id) || {};
@@ -12221,7 +12249,7 @@ Coordinación Los Mitos.`
     });
 
     return Object.entries(payroll).map(([teacherKey, data]) => {
-      const teacherRecords = uniqueAttendanceRecords.filter(record => normalizeTeacherKey(record.teacher) === teacherKey);
+      const teacherRecords = attendanceOutsideHolidays.filter(record => normalizeTeacherKey(record.teacher) === teacherKey);
       const vacationCalculation = calculateVacationPayroll({
         targetMonth,
         vacationDates: thisMonthVacationDates,
@@ -12243,7 +12271,7 @@ Coordinación Los Mitos.`
       };
     }).filter(t => t.realHours !== 0 || t.vacationHours !== 0 || t.adjustmentHours !== 0 || configuredTeacherKeys.has(t.teacherKey))
       .sort((a, b) => b.totalHours - a.totalHours);
-  }, [uniqueAttendanceRecords, payrollAdjustments, settings.hourlyRate, settings.teachersList, settings.vacaciones, selectedPayrollMonth, recurringClassesOnly, students, maintenancePeriods, temporaryRelocations]);
+  }, [attendanceOutsideHolidays, payrollHolidays, payrollAdjustments, settings.hourlyRate, settings.teachersList, settings.vacaciones, selectedPayrollMonth, recurringClassesOnly, students, maintenancePeriods, temporaryRelocations]);
 
   const copyPayrollReport = async () => {
     if (teachersPayroll.length === 0) {

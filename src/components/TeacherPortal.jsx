@@ -16,6 +16,7 @@ import { retainGestionForAttendance, getMatchingAbsenceGestiones, getRelatedAbse
 import { reconcileAttendedAbsence } from './absenceAttendanceReconciliation.js';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
 import ClassLearningGroupTasks from './ClassLearningGroupTasks.jsx';
+import LearningTaskForm from './LearningTaskForm.jsx';
 import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningPilotAssignmentsEnabled, learningSchoolFollowup, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
 
 const INSTRUMENTOS = ["Guitarra", "Canto", "Teclado", "Batería", "Bajo", "Ukelele", "Armónica", "Sensibilización", "Violín"];
@@ -2225,6 +2226,8 @@ export default function TeacherPortal({ user, logout, db, auth, appId, ADMIN_EMA
     const teacherKey = normalizeTeacherKey(teacherName);
     const vacationDates = (settings.vacaciones || []).filter(item => String(item || '').startsWith(`${targetMonth}-`));
     const scheduledHoursByDate = {};
+    const isHoliday = (classData, day) => (settings.festivos || []).includes(day) || isClassOnLocalHoliday(classData, day);
+    const attendanceOutsideHolidays = uniqueRecords.filter(record => !isHoliday(record, String(record.date || '').trim().slice(0, 10)));
 
     vacationDates.forEach(vacationDate => {
       const vacationDay = getLocalDayOfWeekFromDate(vacationDate);
@@ -2233,6 +2236,7 @@ export default function TeacherPortal({ user, logout, db, auth, appId, ADMIN_EMA
         .filter(classData => !isPunctualClass(classData))
         .filter(classData => isSameTeacher(classData.teacher, teacherName))
         .filter(classData => Number(classData.dayOfWeek) === vacationDay)
+        .filter(classData => !isHoliday(classData, vacationDate))
         .filter(classData => getEffectiveActiveStudentsForClass(classData, vacationDate).length > 0)
         .reduce((hours, classData) => hours + Math.max(1, normalizeNumber(classData.duration || 60)) / 60, 0);
     });
@@ -2240,10 +2244,10 @@ export default function TeacherPortal({ user, logout, db, auth, appId, ADMIN_EMA
     const vacationCalculation = calculateVacationPayroll({
       targetMonth,
       vacationDates,
-      records: uniqueRecords,
+      records: attendanceOutsideHolidays,
       scheduledHoursByDate
     });
-    const currentRecords = uniqueRecords.filter(record => record.date?.startsWith(targetMonth) && !record.isRenounced);
+    const currentRecords = attendanceOutsideHolidays.filter(record => record.date?.startsWith(targetMonth) && !record.isRenounced);
     const currentHours = currentRecords.reduce((hours, record) => hours + normalizeNumber(record.duration || 60) / 60, 0);
     const adjustmentItems = payrollAdjustments
       .filter(adjustment => adjustment.month === targetMonth && normalizeTeacherKey(adjustment.teacher) === teacherKey)
@@ -2264,7 +2268,7 @@ export default function TeacherPortal({ user, logout, db, auth, appId, ADMIN_EMA
       totalHours: totalHours.toFixed(2),
       earnings: earnings.toFixed(2)
     };
-  }, [uniqueRecords, selectedPayrollMonth, settings.vacaciones, settings.hourlyRate, payrollAdjustments, allRecurringClasses, globalStudents, maintenancePeriods, temporaryRelocations, user, staffProfile]);
+  }, [uniqueRecords, selectedPayrollMonth, settings, centers, payrollAdjustments, allRecurringClasses, globalStudents, maintenancePeriods, temporaryRelocations, user, staffProfile]);
 
   const closingChecklistApplies = date >= CLOSING_CHECKLIST_START_DATE;
 
@@ -4237,7 +4241,9 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
     && Boolean(session?.refPath && session.subject) && !isPunctualClass(session)
     && (learningSchoolFollowup || (learningMigrationClasses.has(session.refPath) && user?.email?.toLowerCase() === ADMIN_EMAIL));
   const migrationResourceClass = canWriteFollowup(currentSession);
-  const usePersonalResource = (personalResourceClass || migrationResourceClass) && !resourceForm.id && resourceForm.targetScope !== 'teachers';
+  const canAssignToFollowup = (personalResourceClass || migrationResourceClass) && !resourceForm.id;
+  const usePersonalResource = canAssignToFollowup && resourceForm.targetScope !== 'teachers';
+  const useLearningTaskForm = usePersonalResource && learningSchoolFollowup;
 
   const hasCurrentFollowupSeat = (student, studentInfo) => (
     isFixedClassStudent(student) && !['baja', 'impago'].includes(studentInfo.globalStatus)
@@ -4328,7 +4334,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
       showNotification({ type: 'error', text: 'Escribe un título para el recurso.' });
       return;
     }
-    if (!safeUrl && (url || (!previousResource.protectedFileId && !(usePersonalResource && learningSchoolFollowup)))) {
+    if (!safeUrl && (url || (!previousResource.protectedFileId && !useLearningTaskForm))) {
       showNotification({ type: 'error', text: 'Pega un enlace válido que empiece por http:// o https://.' });
       return;
     }
@@ -4342,7 +4348,8 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
       try {
         const { count } = await requestFollowup(user, {
           action: 'assignResource', classPath: currentSession.refPath, requestId: resourceForm.requestId,
-          title, notes: resourceForm.notes.trim(), url: safeUrl || '', type: resourceForm.type,
+          title, notes: resourceForm.notes.trim(), url: safeUrl || '',
+          ...(!useLearningTaskForm && { type: resourceForm.type }),
           targetScope: resourceForm.targetScope, targetStudentIds: resourceForm.targetStudentIds
         });
         setGroupTasksVersion(current => current + 1);
@@ -4442,6 +4449,37 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
 
     const resources = Array.isArray(currentSession.resources) ? currentSession.resources : [];
     const assignableStudents = getResourceAssignableStudents(currentSession, usePersonalResource);
+    const recipientFields = showResourceForm && <>
+      <label className="block text-sm font-bold">
+        Destinatario
+        <select value={resourceForm.targetScope} onChange={event => {
+          const targetScope = event.target.value;
+          setResourceForm(previous => ({ ...previous, targetScope, targetStudentIds: targetScope === 'students' ? previous.targetStudentIds : [] }));
+        }} className="w-full rounded-xl border border-zinc-200 bg-white p-3 text-sm text-slate-800">
+          <option value="class">{canAssignToFollowup ? 'Toda la clase · Mi seguimiento' : 'Toda la clase · visible para alumnos'}</option>
+          <option value="students">{canAssignToFollowup ? 'Alumnos concretos · Mi seguimiento' : 'Alumnos concretos · visible solo para ellos'}</option>
+          <option value="teachers">Solo profesores · no visible para alumnos</option>
+        </select>
+      </label>
+      {resourceForm.targetScope === 'students' && (
+        <fieldset className="space-y-2 rounded-xl border border-violet-100 bg-violet-50 p-4">
+          <legend className="text-sm font-bold">Selecciona destinatarios</legend>
+          {assignableStudents.length === 0 ? (
+            <p className="text-xs text-zinc-600">No hay alumnos disponibles para esta asignación.</p>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {assignableStudents.map(student => (
+                <label key={student.id} className="flex items-center gap-2 text-sm text-slate-800">
+                  <input type="checkbox" checked={(resourceForm.targetStudentIds || []).includes(student.id)}
+                    onChange={() => toggleResourceTargetStudent(student.id)} className="h-4 w-4 accent-black" />
+                  {student.name}
+                </label>
+              ))}
+            </div>
+          )}
+        </fieldset>
+      )}
+    </>;
 
     return (
       <div className="mt-8 pt-6 border-t border-zinc-100 space-y-4">
@@ -4519,77 +4557,59 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
           <div className="p-5 md:p-6 bg-white border-2 border-black rounded-2xl shadow-sm space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h4 className="font-black uppercase tracking-widest text-sm text-slate-800">{resourceForm.id ? 'Editar recurso' : 'Nuevo recurso'}</h4>
-                <p className="text-[11px] font-bold text-zinc-400 uppercase tracking-widest mt-1">Pega aquí enlaces de Drive o de cualquier recurso online.</p>
+                <h4 className="font-black uppercase tracking-widest text-sm text-slate-800">
+                  {useLearningTaskForm ? 'Añadir tarea' : resourceForm.id ? 'Editar recurso' : 'Nuevo recurso'}
+                </h4>
+                {!useLearningTaskForm && <p className="text-[11px] font-bold text-zinc-400 uppercase tracking-widest mt-1">
+                  Pega aquí enlaces de Drive o de cualquier recurso online.
+                </p>}
               </div>
-              <button type="button" onClick={resetResourceForm} disabled={isSavingResource} className="p-2 rounded-xl text-zinc-400 hover:text-black hover:bg-zinc-100 disabled:opacity-50">
+              <button type="button" aria-label="Cerrar formulario" onClick={resetResourceForm} disabled={isSavingResource} className="p-2 rounded-xl text-zinc-400 hover:text-black hover:bg-zinc-100 disabled:opacity-50">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Título</label>
-                <input value={resourceForm.title} maxLength={usePersonalResource ? 120 : undefined} onChange={e => setResourceForm({ ...resourceForm, title: e.target.value })} placeholder="Ej: Acordes abiertos nivel 1" className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black" />
-              </div>
-              <div>
-                <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Tipo</label>
-                <select value={resourceForm.type} onChange={e => setResourceForm({ ...resourceForm, type: e.target.value })} className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black">
-                  {CLASS_RESOURCE_TYPES.map(type => <option key={type.value} value={type.value}>{type.label}</option>)}
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">
-                {usePersonalResource && learningSchoolFollowup ? 'Enlace (opcional)' : 'Enlace'}
-              </label>
-              <input value={resourceForm.url} onChange={e => setResourceForm({ ...resourceForm, url: e.target.value })} placeholder="https://drive.google.com/..." className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black" />
-              {migrationResourceClass && usePersonalResource && (
-                <p className="mt-2 text-xs text-zinc-600">Para archivos de Drive, usa un archivo restringido de Profesorado o de la carpeta de Recursos. El portal comprobará el acceso al guardar.</p>
-              )}
-            </div>
-
-            <div>
-              <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Destinatario</label>
-              <select value={resourceForm.targetScope} onChange={e => setResourceForm({ ...resourceForm, targetScope: e.target.value, targetStudentIds: e.target.value === 'students' ? resourceForm.targetStudentIds : [] })} className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black">
-                <option value="class">{usePersonalResource ? 'Toda la clase · Mi seguimiento' : 'Toda la clase · visible para alumnos'}</option>
-                <option value="students">{usePersonalResource ? 'Alumnos concretos · Mi seguimiento' : 'Alumnos concretos · visible solo para ellos'}</option>
-                <option value="teachers">Solo profesores · no visible para alumnos</option>
-              </select>
-            </div>
-
-            {resourceForm.targetScope === 'students' && (
-              <div className="bg-violet-50 border-2 border-violet-100 rounded-2xl p-4">
-                <p className="text-[10px] font-black text-violet-700 uppercase tracking-widest mb-3">Selecciona destinatarios</p>
-                {assignableStudents.length === 0 ? (
-                  <p className="text-xs font-bold text-violet-800">No hay alumnos disponibles para asignar este recurso.</p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {assignableStudents.map(student => (
-                      <label key={student.id} className="flex items-center gap-3 bg-white/80 border border-violet-100 rounded-xl p-3 text-xs font-bold text-slate-700 cursor-pointer hover:border-violet-300 transition-colors">
-                        <input type="checkbox" checked={(resourceForm.targetStudentIds || []).includes(student.id)} onChange={() => toggleResourceTargetStudent(student.id)} className="w-4 h-4 accent-violet-600" />
-                        {student.name}
-                      </label>
-                    ))}
+            {useLearningTaskForm ? (
+              <LearningTaskForm values={resourceForm} busy={isSavingResource} onSave={saveClassResource} onCancel={resetResourceForm}
+                onFieldChange={(name, value) => setResourceForm(previous => ({ ...previous, [name]: value }))}>
+                {recipientFields}
+              </LearningTaskForm>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Título</label>
+                    <input value={resourceForm.title} maxLength={usePersonalResource ? 120 : undefined} onChange={e => setResourceForm({ ...resourceForm, title: e.target.value })} placeholder="Ej: Acordes abiertos nivel 1" className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black" />
                   </div>
-                )}
-              </div>
+                  <div>
+                    <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Tipo</label>
+                    <select value={resourceForm.type} onChange={e => setResourceForm({ ...resourceForm, type: e.target.value })} className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black">
+                      {CLASS_RESOURCE_TYPES.map(type => <option key={type.value} value={type.value}>{type.label}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">Enlace</label>
+                  <input value={resourceForm.url} onChange={e => setResourceForm({ ...resourceForm, url: e.target.value })} placeholder="https://drive.google.com/..." className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-bold text-sm text-slate-800 focus:border-black" />
+                  {migrationResourceClass && usePersonalResource && (
+                    <p className="mt-2 text-xs text-zinc-600">Para archivos de Drive, usa un archivo restringido de Profesorado o de la carpeta de Recursos. El portal comprobará el acceso al guardar.</p>
+                  )}
+                </div>
+                {recipientFields}
+                <div>
+                  <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">{usePersonalResource ? 'Indicaciones para el alumno (opcional)' : 'Notas internas opcionales'}</label>
+                  <textarea value={resourceForm.notes} maxLength={usePersonalResource ? 3000 : undefined} onChange={e => setResourceForm({ ...resourceForm, notes: e.target.value })} placeholder="Ej: Usar como tarea de esta semana..." className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-medium text-sm text-slate-800 min-h-[80px] resize-y focus:border-black" />
+                </div>
+                <div className="flex flex-col sm:flex-row gap-3 pt-2">
+                  <button type="button" onClick={resetResourceForm} disabled={isSavingResource} className="w-full sm:w-1/2 bg-zinc-100 text-zinc-600 font-black py-4 rounded-xl uppercase text-[10px] tracking-widest hover:bg-zinc-200 transition-colors disabled:opacity-50">
+                    Cancelar
+                  </button>
+                  <button type="button" onClick={saveClassResource} disabled={isSavingResource} className="w-full sm:w-1/2 bg-black text-white font-black py-4 rounded-xl uppercase text-[10px] tracking-widest hover:bg-zinc-800 transition-colors disabled:opacity-50">
+                    {isSavingResource ? 'Guardando...' : (resourceForm.id ? 'Guardar cambios' : 'Añadir recurso')}
+                  </button>
+                </div>
+              </>
             )}
-
-            <div>
-              <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest block mb-1">{usePersonalResource ? 'Indicaciones para el alumno (opcional)' : 'Notas internas opcionales'}</label>
-              <textarea value={resourceForm.notes} maxLength={usePersonalResource ? 3000 : undefined} onChange={e => setResourceForm({ ...resourceForm, notes: e.target.value })} placeholder="Ej: Usar como tarea de esta semana..." className="w-full p-4 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none font-medium text-sm text-slate-800 min-h-[80px] resize-y focus:border-black" />
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3 pt-2">
-              <button type="button" onClick={resetResourceForm} disabled={isSavingResource} className="w-full sm:w-1/2 bg-zinc-100 text-zinc-600 font-black py-4 rounded-xl uppercase text-[10px] tracking-widest hover:bg-zinc-200 transition-colors disabled:opacity-50">
-                Cancelar
-              </button>
-              <button type="button" onClick={saveClassResource} disabled={isSavingResource} className="w-full sm:w-1/2 bg-black text-white font-black py-4 rounded-xl uppercase text-[10px] tracking-widest hover:bg-zinc-800 transition-colors disabled:opacity-50">
-                {isSavingResource ? 'Guardando...' : (resourceForm.id ? 'Guardar cambios' : 'Añadir recurso')}
-              </button>
-            </div>
           </div>
         )}
       </div>
@@ -5134,7 +5154,7 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
               readOnly={Boolean(learningMigrationClassPath)}
               allowArchive={canWriteFollowup(followupStudent.session)}
               allowAdd={learningSchoolFollowup && canWriteFollowup(followupStudent.session)}
-              onArchiveChange={() => setGroupTasksVersion(current => current + 1)}
+              onTasksChange={() => setGroupTasksVersion(current => current + 1)}
               resources={(followupStudent.session.resources || []).filter(resource => (resource.protectedFileId || isGoogleDriveLink(resource.url))
                 && resource.targetScope !== 'teachers' && resource.visibleToStudents !== false
                 && (resource.targetScope !== 'students' || resource.targetStudentIds?.includes(followupStudent.student.id)))} />

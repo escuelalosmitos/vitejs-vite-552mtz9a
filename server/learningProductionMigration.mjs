@@ -109,9 +109,10 @@ export function migrationStore(config, fetchDocument, {
       .map(item => resolveEntry(studentId, item)).filter(Boolean);
   }
 
-  function resolveTask(studentId, task, instrument, classPath) {
+  function resolveTask(studentId, task, instrument, classPath, includeWithdrawn = false) {
     if (task?.kind !== 'task' || typeof task.scope !== 'string' || typeof task.id !== 'string'
-      || subjectKey(task.instrument) !== instrument || !Number.isFinite(Date.parse(task.createdAt))) return null;
+      || (task.withdrawnAt && !includeWithdrawn) || subjectKey(task.instrument) !== instrument
+      || !Number.isFinite(Date.parse(task.createdAt))) return null;
     const origin = scopedClass(task.scope);
     if (!origin || (classPath && classPath !== origin) || !idPattern.test(task.id)) return null;
     const id = `${task.scope}~${task.id}`;
@@ -172,6 +173,34 @@ export function migrationStore(config, fetchDocument, {
     },
     transaction: inTransaction && (operation => inTransaction((get, append, create, setArchiveDate, update) => operation({
       get,
+      async readAssignment(studentId, instrument, entryId, classPath) {
+        if (!schoolAssignments || !classPattern.test(classPath) || !entryId.startsWith(`${classScope(classPath)}~`)) {
+          throw new LearningError(404, 'No se encuentra la asignación.');
+        }
+        const task = await get(`${taskCollection(studentId)}/${entryId}`);
+        if (!task) return null;
+        const entry = resolveTask(studentId, task, subjectKey(instrument), classPath, true);
+        if (entry?.id !== entryId) throw new LearningError(409, 'No se pudo comprobar el estado de la asignación.');
+        return entry;
+      },
+      saveAssignment(studentId, instrument, origin, { driveProof, ...fields }, previous) {
+        const path = `${taskCollection(studentId)}/${origin.id}`;
+        if (fields.resourceType && !driveProof) throw new LearningError(503, 'El recurso de Drive no ha sido comprobado.');
+        const changes = {
+          ...fields, withdrawnAt: '',
+          sealedFile: driveProof ? sealDriveFile(sealKey, studentId, origin, driveProof) : '',
+          ...(!previous || previous.withdrawnAt ? { archivedAt: '' } : {})
+        };
+        if (previous) update(path, changes);
+        else create(path, {
+          ...changes, id: origin.id.split('~').at(-1), scope: origin.scope, kind: 'task',
+          subjectKey: subjectKey(instrument), instrument: origin.instrument, type: origin.type || 'link',
+          author: origin.author || '', authorUid: origin.authorUid || '', createdAt: origin.createdAt
+        });
+      },
+      withdrawAssignment(studentId, task, withdrawnAt) {
+        update(`${taskCollection(studentId)}/${task.id}`, { withdrawnAt });
+      },
       async setArchived(studentId, student, instrument, entryId, requestedDate, classPath) {
         const items = Array.isArray(student.learningClassMigration) ? student.learningClassMigration : [];
         const scope = classScope(classPath);

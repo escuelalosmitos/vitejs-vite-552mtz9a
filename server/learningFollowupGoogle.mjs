@@ -46,6 +46,23 @@ export async function readLearningTasks(userFetch, studentDocumentUrl, field, va
   return (await response.json()).filter(row => row.document).map(row => inflate(row.document));
 }
 
+export async function listStudentLearningTasks(userFetch, studentDocumentUrl) {
+  const tasks = [];
+  let pageToken;
+  do {
+    const params = new URLSearchParams({ pageSize: '100' });
+    if (pageToken) params.set('pageToken', pageToken);
+    const response = await userFetch(`${studentDocumentUrl}/learningTasks?${params}`);
+    if (!response.ok) throw Object.assign(new Error('Firestore student tasks list failed'), {
+      code: response.status, phase: 'firestore-student-tasks-list'
+    });
+    const page = await response.json();
+    for (const document of page.documents || []) tasks.push(inflate(document));
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return tasks;
+}
+
 export function assignmentWriter({ documents, readDocument, commit }) {
   return async operation => {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -514,6 +531,8 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
           schoolImport,
           schoolAssignments,
           queryTasks: schoolFollowup ? queryTasks : undefined,
+          listStudentTasks: schoolFollowup ? studentId =>
+            listStudentLearningTasks(userFetch, documentUrl(`${appPath}/students/${studentId}`)) : undefined,
           inTransaction: migrationAssignments ? assignmentWriter({ documents, readDocument: readUserDocument, commit }) : undefined
         }), drive, migrationClassPath: migration.classPath, migrationAssignments, schoolFollowup, schoolAssignments, verifyToken
       })(request);

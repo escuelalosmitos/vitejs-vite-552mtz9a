@@ -63,7 +63,7 @@ export function readVerifiedDriveVersions(value, folderId, approvedFiles) {
 }
 
 export function migrationStore(config, fetchDocument, {
-  sealKey, inTransaction, legacyImport, schoolFollowup, schoolImport, queryTasks, schoolAssignments
+  sealKey, inTransaction, legacyImport, schoolFollowup, schoolImport, queryTasks, listStudentTasks, schoolAssignments
 } = {}) {
   const cache = new Map();
   const pilotPaths = learningPilotClassPaths(config.classPath);
@@ -133,13 +133,15 @@ export function migrationStore(config, fetchDocument, {
     return { ...entry, resourceType: '' };
   }
 
-  async function entries(path, classPath) {
+  async function entries(path, classPath, crm = false) {
     const [studentId, instrument] = parseEntriesPath(path);
     if (!studentId) return [];
     const student = await read(`${studentPrefix}${studentId}`);
     const legacy = legacyEntries(studentId, student, instrument, classPath);
-    if (!queryTasks) return legacy;
-    const tasks = await queryTasks(studentId, classPath ? 'scope' : 'subjectKey', classPath ? classScope(classPath) : instrument);
+    if (!(crm ? listStudentTasks : queryTasks)) return legacy;
+    const tasks = crm
+      ? (await listStudentTasks(studentId)).filter(task => task.subjectKey === instrument)
+      : await queryTasks(studentId, classPath ? 'scope' : 'subjectKey', classPath ? classScope(classPath) : instrument);
     const statuses = new Map(tasks.filter(item => item.kind === 'archive')
       .map(item => [`${item.scope}~${item.id}`, item.archivedAt]));
     return [
@@ -258,13 +260,13 @@ export function migrationStore(config, fetchDocument, {
       const legacy = Array.isArray(student?.learningClassMigration) ? student.learningClassMigration : [];
       const subjects = legacy.filter(item => isLearningClass(item.classPath) && resolveEntry(studentId, item))
         .map(item => item.instrument);
-      if (!queryTasks) return subjects;
-      const tasks = await queryTasks(studentId, 'kind', 'task');
-      return [...subjects, ...tasks.filter(task => !task.withdrawnAt).map(task => task.instrument)];
+      if (!listStudentTasks) return subjects;
+      const tasks = await listStudentTasks(studentId);
+      return [...subjects, ...tasks.filter(task => task.kind === 'task' && !task.withdrawnAt).map(task => task.instrument)];
     },
-    async list(path, limit, cursor, archived, classPath, qualifyLegacyIds = false) {
-      const sorted = (await entries(path, classPath)).filter(item => Boolean(item.archivedAt) === archived)
-        .map(item => qualifyLegacyIds && !item.id.includes('~') ? { ...item, id: `${classScope(item.classPath)}~${item.id}` } : item)
+    async list(path, limit, cursor, archived, classPath, crm = false) {
+      const sorted = (await entries(path, classPath, crm)).filter(item => Boolean(item.archivedAt) === archived)
+        .map(item => crm && !item.id.includes('~') ? { ...item, id: `${classScope(item.classPath)}~${item.id}` } : item)
         .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)) || right.id.localeCompare(left.id));
       const cursorIndex = cursor ? sorted.findIndex(item => item.id === cursor) : -1;
       if (cursor && cursorIndex < 0) throw new LearningError(400, 'Página no válida.');

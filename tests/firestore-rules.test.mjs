@@ -34,7 +34,7 @@ import {
 } from 'firebase/firestore';
 import { createMockUserToken } from '@firebase/util';
 import { createLearningHandler } from '../server/learningFollowup.mjs';
-import { assignmentWriter, readLearningTasks } from '../server/learningFollowupGoogle.mjs';
+import { assignmentWriter, listStudentLearningTasks } from '../server/learningFollowupGoogle.mjs';
 import { migrationStore } from '../server/learningProductionMigration.mjs';
 
 const PROJECT_ID = 'demo-escuela-seguridad';
@@ -516,7 +516,8 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       await assertFails(getDocs(byKind(teacher)));
       const adminToken = createMockUserToken({ sub: ADMIN.uid, email: ADMIN.email, email_verified: true }, PROJECT_ID);
       const adminFetch = (url, options) => {
-        assert.equal(JSON.parse(options.body).structuredQuery.select, undefined);
+        assert.equal(new URL(url).pathname, `/v1/${documents}/${tasks}`);
+        assert.equal(options?.method ?? 'GET', 'GET');
         return fetch(url, {
           ...options, headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' }
         });
@@ -526,8 +527,10 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
         store: migrationStore({ classPath, files: new Map() }, async path => {
           const snapshot = await getDoc(doc(admin, path));
           return snapshot.exists() ? snapshot.data() : null;
-        }, { queryTasks: (studentId, field, value) =>
-          readLearningTasks(adminFetch, `${database}/${ROOT}/students/${studentId}`, field, value) }),
+        }, {
+          queryTasks: () => { throw Object.assign(new Error('Firestore task query failed'), { code: 403 }); },
+          listStudentTasks: studentId => listStudentLearningTasks(adminFetch, `${database}/${ROOT}/students/${studentId}`)
+        }),
         verifyToken: async tokenString => tokenString === adminToken ? ADMIN : TEACHER
       });
       const crm = (action, archived = false, credential = adminToken) => crmHandler(new Request('https://escuela.test/api/seguimiento', {

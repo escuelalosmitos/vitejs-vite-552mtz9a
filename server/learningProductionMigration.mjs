@@ -259,7 +259,7 @@ export function migrationStore(config, fetchDocument, {
       const subjects = legacy.filter(item => isLearningClass(item.classPath) && resolveEntry(studentId, item))
         .map(item => item.instrument);
       if (!queryTasks) return subjects;
-      const tasks = await queryTasks(studentId, 'kind', 'task', ['instrument', 'withdrawnAt']);
+      const tasks = await queryTasks(studentId, 'kind', 'task');
       return [...subjects, ...tasks.filter(task => !task.withdrawnAt).map(task => task.instrument)];
     },
     async list(path, limit, cursor, archived, classPath, qualifyLegacyIds = false) {

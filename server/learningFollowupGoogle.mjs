@@ -33,6 +33,19 @@ const inflate = document => Object.fromEntries(Object.entries(document.fields ||
 const serialize = data => ({ fields: Object.fromEntries(Object.entries(data).map(([key, value]) => [key, { stringValue: value }])) });
 const eq = (fieldPath, value, op = 'EQUAL') => ({ fieldFilter: { field: { fieldPath }, op, value: { stringValue: value } } });
 
+export async function readLearningTasks(userFetch, studentDocumentUrl, field, value) {
+  const response = await userFetch(`${studentDocumentUrl}:runQuery`, {
+    method: 'POST',
+    body: JSON.stringify({ structuredQuery: {
+      from: [{ collectionId: 'learningTasks' }], where: eq(field, value)
+    } })
+  });
+  if (!response.ok) throw Object.assign(new Error('Firestore task query failed'), {
+    code: response.status, phase: 'firestore-task-query'
+  });
+  return (await response.json()).filter(row => row.document).map(row => inflate(row.document));
+}
+
 export function assignmentWriter({ documents, readDocument, commit }) {
   return async operation => {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -481,19 +494,8 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     if (migration) {
       const migrationAssignments = Boolean(verification && env.VITE_LEARNING_PILOT_ASSIGNMENTS === 'true');
       const schoolAssignments = Boolean(schoolFollowup && migrationAssignments);
-      async function queryTasks(studentId, field, value, fields) {
-        const response = await userFetch(`${documentUrl(`${appPath}/students/${studentId}`)}:runQuery`, {
-          method: 'POST',
-          body: JSON.stringify({ structuredQuery: {
-            from: [{ collectionId: 'learningTasks' }], where: eq(field, value),
-            ...(fields && { select: { fields: fields.map(fieldPath => ({ fieldPath })) } })
-          } })
-        });
-        if (!response.ok) throw Object.assign(new Error('Firestore task query failed'), {
-          code: response.status, phase: 'firestore-task-query'
-        });
-        return (await response.json()).filter(row => row.document).map(row => inflate(row.document));
-      }
+      const queryTasks = (studentId, field, value) =>
+        readLearningTasks(userFetch, documentUrl(`${appPath}/students/${studentId}`), field, value);
 
       async function commit(body) {
         const response = await userFetch(`${database}:commit`, { method: 'POST', body: JSON.stringify(body) });

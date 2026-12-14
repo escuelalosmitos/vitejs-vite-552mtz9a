@@ -33,7 +33,9 @@ import {
   where
 } from 'firebase/firestore';
 import { createMockUserToken } from '@firebase/util';
-import { assignmentWriter } from '../server/learningFollowupGoogle.mjs';
+import { createLearningHandler } from '../server/learningFollowup.mjs';
+import { assignmentWriter, readLearningTasks } from '../server/learningFollowupGoogle.mjs';
+import { migrationStore } from '../server/learningProductionMigration.mjs';
 
 const PROJECT_ID = 'demo-escuela-seguridad';
 const APP_ID = 'default-app-id';
@@ -512,12 +514,39 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       assert.equal((await assertSucceeds(getDocs(query(collection(admin, tasks), where('subjectKey', '==', entry.subjectKey))))).size, 1);
       await assertFails(getDocs(byKind(otherStudent)));
       await assertFails(getDocs(byKind(teacher)));
+      const adminToken = createMockUserToken({ sub: ADMIN.uid, email: ADMIN.email, email_verified: true }, PROJECT_ID);
+      const adminFetch = (url, options) => {
+        assert.equal(JSON.parse(options.body).structuredQuery.select, undefined);
+        return fetch(url, {
+          ...options, headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' }
+        });
+      };
+      const crmHandler = createLearningHandler({
+        migrationClassPath: classPath,
+        store: migrationStore({ classPath, files: new Map() }, async path => {
+          const snapshot = await getDoc(doc(admin, path));
+          return snapshot.exists() ? snapshot.data() : null;
+        }, { queryTasks: (studentId, field, value) =>
+          readLearningTasks(adminFetch, `${database}/${ROOT}/students/${studentId}`, field, value) }),
+        verifyToken: async tokenString => tokenString === adminToken ? ADMIN : TEACHER
+      });
+      const crm = (action, archived = false, credential = adminToken) => crmHandler(new Request('https://escuela.test/api/seguimiento', {
+        method: 'POST', headers: { Authorization: `Bearer ${credential}` },
+        body: JSON.stringify({ action, studentId: STUDENT.id, subject: 'Guitarra', archived })
+      }));
+      const listed = await crm('crmSubjects');
+      assert.equal(listed.status, 200);
+      assert.deepEqual(await listed.json(), { subjects: ['Guitarra'] });
+      assert.deepEqual((await (await crm('crmList')).json()).entries.map(item => item.id), [key]);
+      assert.deepEqual((await (await crm('crmList', true)).json()).entries, []);
+      assert.equal((await crm('crmSubjects', false, token)).status, 403);
       await assertFails(updateDoc(doc(owner, task), { archivedAt }));
       await assertFails(updateDoc(doc(otherTeacher, task), { archivedAt }));
       await assertFails(updateDoc(doc(teacher, task), { title: 'Manipulado', archivedAt }));
       await assertFails(setDoc(doc(teacher, `${ROOT}/students/${OTHER_STUDENT.id}/learningTasks/${key}`), entry));
       await assertFails(updateDoc(doc(teacher, studentPath), { learningClassMigration: [] }));
       await assertSucceeds(updateDoc(doc(teacher, task), { archivedAt }));
+      assert.deepEqual((await (await crm('crmList', true)).json()).entries.map(item => item.archivedAt), [archivedAt]);
       await assertSucceeds(updateDoc(doc(teacher, task), { archivedAt: '' }));
       const legacy = `${tasks}/${scope}~anterior`;
       await assertSucceeds(setDoc(doc(teacher, legacy), {

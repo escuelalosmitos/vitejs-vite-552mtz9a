@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { learningMigrationClassPath, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
 import FollowupVideo from './FollowupVideo.jsx';
 import LearningTaskForm from './LearningTaskForm.jsx';
+import { adminStudentLearningPage } from './adminStudentLearningData.js';
 
 const button = 'rounded-xl border border-zinc-200 px-3 py-2 text-sm font-bold text-slate-800 hover:bg-zinc-100 disabled:opacity-50';
 const statusButton = 'min-h-11 rounded-lg px-3 py-2 text-sm font-bold text-slate-600 hover:bg-white hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700 aria-pressed:bg-slate-900 aria-pressed:text-white aria-pressed:shadow-sm aria-pressed:hover:bg-slate-800 aria-pressed:hover:text-white disabled:cursor-wait';
@@ -11,7 +12,7 @@ const formatDate = value => Number.isFinite(Date.parse(value))
   ? new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value)) : '';
 const isPilotVideo = entry => Boolean(learningMigrationClassPath && entry.resourceType?.startsWith('video/'));
 
-export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false, allowAdd = false, onTasksChange, crm = false }) {
+export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false, allowAdd = false, onTasksChange, crm = false, crmEntries }) {
   const [params, setParams] = useState(null);
   const [entries, setEntries] = useState([]);
   const [cursor, setCursor] = useState('');
@@ -28,7 +29,8 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
     setError('');
     const next = { studentId, classPath, enrollmentPath, subject, archived };
     try {
-      const data = await requestFollowup(user, { ...next, action: crm ? 'crmList' : 'list', cursor: pageCursor }, signal);
+      const data = crmEntries ? adminStudentLearningPage(crmEntries, subject, archived, pageCursor)
+        : await requestFollowup(user, { ...next, action: crm ? 'crmList' : 'list', cursor: pageCursor }, signal);
       if (signal?.aborted) return;
       setParams(next);
       setEntries(items => pageCursor ? [...items, ...data.entries] : data.entries);
@@ -38,7 +40,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
     } finally {
       if (!signal?.aborted) setBusy(false);
     }
-  }, [user, studentId, classPath, enrollmentPath, subject, crm]);
+  }, [user, studentId, classPath, enrollmentPath, subject, crm, crmEntries]);
 
   useEffect(() => {
     const controller = new AbortController();

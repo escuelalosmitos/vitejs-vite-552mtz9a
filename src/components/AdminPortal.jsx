@@ -13631,7 +13631,7 @@ ${valueOrDash(comments.privateNote)}`,
 
             {section === 'communication' && <AdminStudentCommunication key={student.id} db={db} appId={appId} studentId={student.id}/>}
 
-            {section === 'learning-followup' && <AdminStudentLearningFollowup key={student.id} user={user} studentId={student.id}/>}
+            {section === 'learning-followup' && <AdminStudentLearningFollowup key={student.id} user={user} studentId={student.id} db={db} appId={appId}/>}
             {section === 'music-challenges' && <VacationChallengeResults db={db} appId={appId} studentId={student.id} adminUid={user.uid}/>}
 
             {section === 'history' && (

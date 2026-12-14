@@ -548,6 +548,8 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       assert.deepEqual(browserLearning.subjects, ['Guitarra']);
       assert.deepEqual(adminStudentLearningPage(browserLearning.entries, 'Guitarra', false).entries.map(item => item.id), [key]);
       await assert.rejects(loadAdminStudentLearning(otherStudent, APP_ID, STUDENT.id), { code: 'permission-denied' });
+      await assert.rejects(loadAdminStudentLearning(testEnv.unauthenticatedContext().firestore(), APP_ID, STUDENT.id),
+        { code: 'permission-denied' });
       await assertFails(updateDoc(doc(owner, task), { archivedAt }));
       await assertFails(updateDoc(doc(otherTeacher, task), { archivedAt }));
       await assertFails(updateDoc(doc(teacher, task), { title: 'Manipulado', archivedAt }));

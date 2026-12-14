@@ -5042,11 +5042,17 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     const savedRate = biMonthlySnapshots.find(snapshot => (snapshot.month || snapshot.id) === month)?.avoidedCompanyCost?.companyHourlyCost;
     const companyHourlyCost = typeof savedRate === 'number' && Number.isFinite(savedRate) && savedRate >= 0
       ? savedRate : Math.max(0, Number(settings.costeEmpresa) || 0);
-    const records = uniqueAttendanceRecords.filter(record => (
-      String(record.date || '').startsWith(month)
-      && (record.isRenounced === true || record.isNonComputable === true)
-      && !isSameTeacher(record.teacher, 'Paco')
-    ));
+    const globalHolidays = new Set(settings.festivos || []);
+    const records = uniqueAttendanceRecords.filter(record => {
+      const date = String(record.date || '').slice(0, 10);
+      if (!date.startsWith(month) || globalHolidays.has(date)
+        || (record.isRenounced !== true && record.isNonComputable !== true)
+        || isSameTeacher(record.teacher, 'Paco')) return false;
+
+      const center = findCenterByValue(centers, record.centerId) || findCenterByValue(centers, record.sede);
+      const localHolidays = center?.holidays || getLegacyCenterHolidays({ id: record.centerId || record.sede }, settings);
+      return !localHolidays.includes(date);
+    });
     const hours = records.reduce((sum, record) => sum + ((Number(String(record.duration || 60).replace(',', '.')) || 60) / 60), 0);
     const byReason = records.reduce((acc, record) => {
       const reason = record.nonComputableReason || 'sin_motivo';
@@ -5054,7 +5060,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       return acc;
     }, {});
     return { records: records.length, hours, amount: hours * companyHourlyCost, companyHourlyCost, byReason };
-  }, [uniqueAttendanceRecords, currentMonthStartStr, settings.costeEmpresa, biMonthlySnapshots]);
+  }, [uniqueAttendanceRecords, currentMonthStartStr, settings, centers, biMonthlySnapshots]);
 
   const selectedBiSnapshot = biMonthlySnapshots.find(snapshot => snapshot.month === selectedBiHistoryMonth || snapshot.id === selectedBiHistoryMonth) || null;
 

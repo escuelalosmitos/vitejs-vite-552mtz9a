@@ -1976,11 +1976,13 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
                 enrollmentPath={learningSchoolFollowup ? getClassRefPath(clase) : undefined} subject={clase.subject} />
             </div>}
             {hasNotes && (
-              <div>
+              <div className="text-left">
                 <h4 className={`flex items-center gap-2 text-[10px] font-black uppercase tracking-widest mb-2 ${styles.title || ''}`}>
                   <BookOpen className="w-4 h-4"/> Tareas de la semana
                 </h4>
-                <p className="text-sm font-medium leading-relaxed whitespace-pre-wrap">{clase.notes}</p>
+                <p className="w-full min-h-[100px] p-4 rounded-xl border-2 border-amber-100 bg-[#fdfcf8] text-slate-800 font-medium text-sm whitespace-pre-wrap break-words">
+                  {clase.notes}
+                </p>
               </div>
             )}
 

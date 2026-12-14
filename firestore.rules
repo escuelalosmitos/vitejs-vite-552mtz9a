@@ -582,7 +582,7 @@ service cloud.firestore {
         }
 
         allow get: if ownsStudentRecord(appId, studentId) || ownsTaskClass();
-        allow list: if ownsStudentRecord(appId, studentId)
+        allow list: if isAdmin() || ownsStudentRecord(appId, studentId)
           || (resource.data.scope is string && teacherManagesLearningStudent(appId, studentId, resource.data.scope));
         allow create: if ownsTaskClass() && validLearningTask(request.resource.data, taskId)
           && (request.resource.data.kind == 'archive' || (request.resource.data.authorUid == request.auth.uid

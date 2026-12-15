@@ -25,6 +25,7 @@ import VacationClassCard from './VacationClassCard.jsx';
 import TeacherContactCard from './TeacherContactCard.jsx';
 import StudentInbox from './StudentInbox.jsx';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
+import LogbookContent from './LogbookContent.jsx';
 import { learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningSchoolFollowup } from './learningFollowupClient.js';
 import { getGymusikInstruments } from './gymusikUtils.js';
 import { getExpansionStartDate, getPublicExpansionClasses, compareClassWeekdayAndTime } from './classExpansionUtils.js';
@@ -1946,9 +1947,6 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
       }
     }[variant] || {};
 
-    const summaryParts = [];
-    if (hasNotes) summaryParts.push('tareas');
-    if (hasPersonalFollowup) summaryParts.push('seguimiento');
 
     return (
       <div className={styles.wrapper || 'mb-8'}>
@@ -1963,7 +1961,7 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
             {expanded ? 'Ocultar tareas y recursos' : 'Desplegar tareas y recursos'}
           </span>
           <span className={`flex items-center gap-2 ${styles.count || ''}`}>
-            {summaryParts.join(' · ') || 'Sin tareas pendientes'}
+            {hasNotes && 'Bitácora'}
             <ArrowRight className={`w-4 h-4 transition-transform ${expanded ? 'rotate-90' : ''}`} />
           </span>
         </button>
@@ -1971,21 +1969,18 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
         {expanded && (
           <div className={`mt-3 p-5 rounded-2xl border animate-in fade-in slide-in-from-top-1 duration-200 ${styles.panel || ''}`}>
             {!hasNotes && !hasPersonalFollowup && <p className="text-sm">No tienes tareas ni recursos pendientes en esta clase.</p>}
-            {hasPersonalFollowup && <div className={hasNotes ? 'mb-5' : ''}>
-              <StudentLearningFollowup key={`${profile.id}:${clase.subject}`} user={user} studentId={profile.id}
-                enrollmentPath={learningSchoolFollowup ? getClassRefPath(clase) : undefined} subject={clase.subject} />
-            </div>}
             {hasNotes && (
               <div className="text-left">
                 <h4 className={`flex items-center gap-2 text-[10px] font-black uppercase tracking-widest mb-2 ${styles.title || ''}`}>
                   <BookOpen className="w-4 h-4"/> Tareas de la semana
                 </h4>
-                <p className="w-full min-h-[100px] p-4 rounded-xl border-2 border-amber-100 bg-[#fdfcf8] text-slate-800 font-medium text-sm whitespace-pre-wrap break-words">
-                  {clase.notes}
-                </p>
+                <LogbookContent notes={clase.notes} notesFormat={clase.notesFormat} />
               </div>
             )}
-
+            {hasPersonalFollowup && <StudentLearningFollowup
+              key={`${profile.id}:${clase.subject}`} user={user} studentId={profile.id}
+              enrollmentPath={learningSchoolFollowup ? getClassRefPath(clase) : undefined} subject={clase.subject}
+              hideWhenEmpty emptyMessage={hasNotes ? '' : 'No tienes tareas ni recursos en esta clase.'} />}
           </div>
         )}
       </div>

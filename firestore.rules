@@ -1366,6 +1366,13 @@ service cloud.firestore {
       }
 
       match /recurringClasses/{classId} {
+        function validLogbookFormat() {
+          let data = request.resource.data;
+          return !('notesFormat' in data) || (
+            data.notesFormat is string && data.notesFormat.size() <= 180000 && data.notes is string
+          );
+        }
+
         // Las listas son información docente operativa. Los profesores pueden
         // consultarlas, pero las ramas de escritura de abajo siguen limitando
         // quién puede cambiar estructura, asistencia, notas y recursos.
@@ -1376,13 +1383,13 @@ service cloud.firestore {
           && ownStudentId(appId) in resource.data.studentIds
         );
         allow list: if isAdmin() || isTeacher(appId);
-        allow create: if isAdmin() || (
+        allow create: if validLogbookFormat() && (isAdmin() || (
           teacherOwnsNamespace(appId, userId)
           && teacherMatchesData(appId, request.resource.data)
           && teacherInAuthorizedClassEmails(appId, request.resource.data)
-        );
+        ));
         allow delete: if isAdmin();
-        allow update: if isAdmin() || (
+        allow update: if validLogbookFormat() && (isAdmin() || (
           teacherMatchesData(appId, resource.data)
           && teacherMatchesData(appId, request.resource.data)
           && request.resource.data.teacher == resource.data.teacher
@@ -1394,7 +1401,7 @@ service cloud.firestore {
           && request.resource.data.authorizedTeacherEmails == resource.data.authorizedTeacherEmails
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'students', 'studentIds', 'exceptions', 'autoCancelled', 'cancelledDates',
-            'notes', 'originalNotes', 'resources', 'notesUpdatedAt',
+            'notes', 'notesFormat', 'originalNotes', 'resources', 'notesUpdatedAt',
             'notesUpdatedBy', 'notesUpdatedByName'
           ])
         ) || (
@@ -1403,7 +1410,7 @@ service cloud.firestore {
           && resource.data.studentIds is list
           && ownStudentId(appId) in resource.data.studentIds
           && studentNotifiesOwnAbsence(appId)
-        );
+        ));
 
         match /personalResourceAssignments/{requestId} {
           allow get: if teacherManagesLearningClass(appId, userId, classId);

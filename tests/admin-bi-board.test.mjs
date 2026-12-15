@@ -45,6 +45,23 @@ const payrollContext = (records, rate = 23.84, biMonthlySnapshots = [], options 
 };
 const calculate = (...args) => evaluate('currentMonthAvoidedCompanyCost', payrollContext(...args));
 
+test('ocupación agrupa plazas por docente y excluye individuales, hibernadas y grupos sin capacidad', () => {
+  const capacity = [4, 4, 4, 1, 8, null, 2, 1];
+  const occupied = [1, 2, 3, 1, 0, 3, 2, 1];
+  const recurringClassesOnly = capacity.map((seats, index) => ({ id: 'mismo-id', refPath: `classes/${index}`, capacity: seats }));
+  const currentBusinessIntelligence = { clasesRentabilidad: occupied.map((seats, index) => ({
+    refPath: `classes/${index}`, teacher: index === 1 ? 'SÁRA' : index < 6 ? 'Sara' : index === 6 ? 'Elia' : 'Paco',
+    isClassOperative: index !== 4, numAlumnos: seats
+  })) };
+  const result = evaluate('teacherGroupOccupancy', {
+    useMemo: callback => callback(), recurringClassesOnly, currentBusinessIntelligence, ...teachers,
+  });
+  assert.equal(result.get('sara').occupied, 6);
+  assert.equal(result.get('sara').offered, 12);
+  assert.equal(result.get('elia').offered, 2);
+  assert.equal(result.has('paco'), false);
+});
+
 test('BI excluye horas, importe y motivos de Paco sin perder registros de otros docentes', () => {
   const result = calculate([
     { classId: 'p1', date: '2026-11-02', teacher: 'Paco', isRenounced: true, duration: 60 },

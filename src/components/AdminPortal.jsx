@@ -12569,6 +12569,21 @@ Coordinación Los Mitos.`
     return { from: toLocalDate(start), until: toLocalDate(end) };
   }, [teacherStatsAnchor, teacherStatsPeriod]);
 
+  const teacherGroupOccupancy = useMemo(() => {
+    const capacityByPath = new Map(recurringClassesOnly.map(clase => [clase.refPath, Number(clase.capacity)]));
+    const totals = new Map();
+    for (const row of currentBusinessIntelligence.clasesRentabilidad) {
+      const offered = capacityByPath.get(row.refPath);
+      if (!row.isClassOperative || !Number.isInteger(offered) || offered < 2) continue;
+      const key = normalizeTeacherKey(row.teacher);
+      const total = totals.get(key) || { occupied: 0, offered: 0 };
+      total.occupied += row.numAlumnos;
+      total.offered += offered;
+      totals.set(key, total);
+    }
+    return totals;
+  }, [recurringClassesOnly, currentBusinessIntelligence.clasesRentabilidad]);
+
   const teacherActivityStats = useMemo(() => {
     const periodRecords = uniqueAttendanceRecords.filter(record => {
       const date = String(record.date || '').slice(0, 10);
@@ -12596,6 +12611,7 @@ Coordinación Los Mitos.`
       const hours = list => list.reduce((sum, record) => sum + ((Number(String(record.duration || 60).replace(',', '.')) || 60) / 60), 0);
       return {
         name,
+        occupancy: teacherGroupOccupancy.get(teacherKey),
         taughtCount: taught.length,
         taughtHours: hours(taught),
         renouncedCount: renounced.length,
@@ -12610,7 +12626,7 @@ Coordinación Los Mitos.`
         }
       };
     }).sort((a, b) => b.taughtHours - a.taughtHours || a.name.localeCompare(b.name, 'es'));
-  }, [uniqueAttendanceRecords, teacherStatsRange, allTeacherNamesForPanel, teacherDisciplinaryEvents]);
+  }, [uniqueAttendanceRecords, teacherStatsRange, allTeacherNamesForPanel, teacherDisciplinaryEvents, teacherGroupOccupancy]);
 
   const saveTeacherDisciplinaryEvent = async () => {
     if (!disciplinaryDraft.teacher || !disciplinaryDraft.date || !disciplinaryDraft.details.trim()) {
@@ -17172,7 +17188,7 @@ ${startDateWarning}
             {teacherPanelTab === 'activity' && (
               <div className="space-y-6">
                 <div className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-                  <div><h3 className="text-lg font-black uppercase tracking-tight text-slate-800">Estadísticas docentes</h3><p className="text-xs font-bold text-zinc-400 mt-1">Datos procedentes de los registros diarios, sin alterar nóminas ni asistencias.</p></div>
+                  <div><h3 className="text-lg font-black uppercase tracking-tight text-slate-800">Estadísticas docentes</h3><p className="text-xs font-bold text-zinc-500 mt-1">El periodo filtra la actividad y las faltas. La ocupación corresponde a los grupos en funcionamiento hoy.</p></div>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <select value={teacherStatsPeriod} onChange={event => setTeacherStatsPeriod(event.target.value)} className="p-3 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-black uppercase tracking-widest"><option value="month">Mensual</option><option value="quarter">Trimestral</option><option value="year">Anual</option><option value="course">Curso escolar</option></select>
                     <input type="date" value={teacherStatsAnchor} onChange={event => setTeacherStatsAnchor(event.target.value)} className="p-3 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-black" />
@@ -17183,6 +17199,13 @@ ${startDateWarning}
                   {teacherActivityStats.map(stat => <article key={stat.name} className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-sm">
                     <div className="flex items-start justify-between gap-3"><h4 className="font-black uppercase text-slate-900">{stat.name}</h4><button type="button" onClick={() => resetTeacherDisciplinaryCycle(stat.name)} className="text-[9px] font-black uppercase tracking-widest text-zinc-400 hover:text-red-600">Reiniciar cómputo</button></div>
                     <div className="admin-teacher-activity-metrics grid grid-cols-2 gap-3 mt-4">
+                      <div className="col-span-2 rounded-xl bg-indigo-50 p-3 text-indigo-900">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-indigo-700">Ocupación de grupos</p>
+                        {stat.occupancy ? <>
+                          <p className="text-xl font-black">{(stat.occupancy.occupied / stat.occupancy.offered).toLocaleString('es-ES', { style: 'percent', maximumFractionDigits: 1 })}</p>
+                          <p className="text-xs font-bold">{stat.occupancy.occupied} de {stat.occupancy.offered} plazas ocupadas</p>
+                        </> : <p className="text-xs font-bold mt-1">Sin grupos activos con capacidad definida</p>}
+                      </div>
                       <div className="bg-emerald-50 rounded-xl p-3"><span className="block text-xl font-black text-emerald-800">{stat.taughtCount}</span><span className="text-[9px] font-black uppercase text-emerald-600">Clases · {stat.taughtHours.toFixed(1)} h</span></div>
                       <div className="bg-amber-50 rounded-xl p-3"><span className="block text-xl font-black text-amber-800">{stat.renouncedPercent.toFixed(1)}%</span><span className="text-[9px] font-black uppercase text-amber-600">Renunciadas ({stat.renouncedCount})</span></div>
                       <div className="bg-red-50 rounded-xl p-3"><span className="block text-xl font-black text-red-800">{stat.emergencyCount}</span><span className="text-[9px] font-black uppercase text-red-600">Emergencia sin dar</span></div>

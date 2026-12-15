@@ -6,6 +6,7 @@ import { parse } from 'espree';
 import { retainGestionForAttendance, getMatchingAbsenceGestiones, getRelatedAbsenceTickets, getAbsenceAttendanceUpdate, findRecordedPresentAbsence } from '../src/components/absenceAttendanceUtils.js';
 import { reconcileAttendedAbsence } from '../src/components/absenceAttendanceReconciliation.js';
 import { readRecoveryAttendance } from '../src/components/recoveryAttendance.js';
+import { getLogbookUpdate } from '../src/components/logbookFormatting.js';
 
 const user = { uid: 'elia-uid', email: 'elia@escuelalosmitos.com' };
 const appId = 'default-app-id';
@@ -54,7 +55,7 @@ test('al cerrar asistencia conserva las recuperaciones futuras y nunca gasta su 
       attendanceSaveLockRef: { current: false }, setIsSavingAttendance() {}, setCurrentSession(value) { closed = value === null; },
       setDeadHourModal() {}, showNotification() {}, window: { alert(message) { assert.fail(message); } }, console,
       buildAttendanceRecordId: () => 'record', doc: (_, ...parts) => parts.join('/'),
-      getOfficialTeacherName: () => 'Elia', normalizeTeacherKey: x => x.toLowerCase(), normalizeConfigId: x => x,
+      getOfficialTeacherName: () => 'Elia', getLogbookUpdate, normalizeTeacherKey: x => x.toLowerCase(), normalizeConfigId: x => x,
       getLocationIdentity: () => ({}), getClassCenterName: () => 'Reus', getClassRoomName: () => 'Sala 1',
       getClassStudentIds: students => students.map(s => s.id), formatDateSpanish: x => x,
       getMatchingAbsenceGestiones, getRelatedAbsenceTickets, getAbsenceAttendanceUpdate,

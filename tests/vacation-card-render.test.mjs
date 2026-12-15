@@ -120,6 +120,38 @@ test('Mi seguimiento se oculta sin asignaciones y abre Repaso si solo quedan tar
   assert.deepEqual(pending.calls, [false]);
 });
 
+test('el profesor ve en Conseguidas, plegada por defecto, solo las tareas con todos los destinatarios en Repaso', async () => {
+  const source = await readFile('src/components/ClassLearningGroupTasks.jsx', 'utf8');
+  const { code } = await transformWithOxc(source.replace(/^import .*$/gm, '').replace('export default function', 'function'), 'teacher-tasks.jsx');
+  let hook = 0;
+  const complete = { id: 'completa', title: 'Ritmo superado', students: [{ id: 'a', archived: true }, { id: 'b', archived: true }] };
+  const partial = { id: 'parcial', title: 'Lectura en proceso', students: [{ id: 'a', archived: true }, { id: 'b', archived: false }] };
+  const single = { id: 'individual', title: 'Tarea individual conseguida', students: [{ id: 'a', archived: true }] };
+  let tasks = [complete, partial, single];
+  const View = vm.runInNewContext(`(() => { ${code}; return ClassLearningGroupTasks; })()`, {
+    require(module) { assert.equal(module, 'react/jsx-runtime'); return jsxRuntime; },
+    useState(initial) { return [[true, tasks][hook++] ?? initial, () => {}]; },
+    useEffect() {},
+  });
+  const render = () => {
+    hook = 0;
+    return renderToStaticMarkup(createElement(View, { students: [] }));
+  };
+  const markup = render();
+  const details = markup.match(/<details([^>]*)>([\s\S]*?)<\/details>/);
+  assert.ok(details);
+  assert.doesNotMatch(details[1], /\bopen\b/);
+  assert.match(details[2], /Conseguidas \(2\)/);
+  assert.match(details[2], /Ritmo superado/);
+  assert.match(details[2], /Tarea individual conseguida/);
+  assert.doesNotMatch(details[2], /Lectura en proceso/);
+  assert.match(markup.slice(0, details.index), /Lectura en proceso/);
+  tasks = [partial, { ...complete, students: partial.students }];
+  const reopened = render();
+  assert.match(reopened, /Ritmo superado/);
+  assert.doesNotMatch(reopened, /<details/);
+});
+
 test('las dos entradas comparten el formulario de tarea y el seguimiento individual oculta la lista al abrirlo', async () => {
   const compile = async (source, name, context = {}) => {
     const { code } = await transformWithOxc(source, 'followup-form.jsx');
@@ -155,7 +187,8 @@ test('las dos entradas comparten el formulario de tarea y el seguimiento individ
     canAssignToFollowup: true, usePersonalResource: true, useLearningTaskForm: true,
     migrationResourceClass: true, personalResourceClass: true, learningSchoolFollowup: true,
     CLASS_RESOURCE_TYPES: [{ value: 'pdf', label: 'PDF' }], LearningTaskForm,
-    LinkIcon: () => null, PlusCircle: () => null, X: () => null, ClassLearningGroupTasks: () => null,
+    LinkIcon: () => null, PlusCircle: () => null, X: () => null,
+    ClassLearningGroupTasks: () => createElement('section', null, 'Tareas asignadas'),
     openNewResourceForm() {}, resetResourceForm() {}, saveClassResource() {}
   };
   const groupPanel = await compile(`const section = ${teacherSource.slice(...section.init.range)};`, 'section', teacherContext);
@@ -170,6 +203,8 @@ test('las dos entradas comparten el formulario de tarea y el seguimiento individ
   }
   assert.match(groupMarkup, /Toda la clase · Mi seguimiento/);
   assert.match(groupMarkup, /Alumna de prueba/);
+  assert.match(groupMarkup, /Tareas asignadas/);
+  assert.doesNotMatch(groupMarkup, /Esta clase aún no tiene recursos añadidos/);
   assert.doesNotMatch(individualMarkup, /Destinatario|Tarea ya asignada|Ver más|>Pendientes</);
   assert.match(normalMarkup, /Tarea ya asignada/);
   assert.match(normalMarkup, /Ver más/);
@@ -180,6 +215,11 @@ test('las dos entradas comparten el formulario de tarea y el seguimiento individ
     useLearningTaskForm: false, usePersonalResource: false
   });
   assert.match(renderToStaticMarkup(teachersOnly()), /Tipo<\/label>/);
+
+  const legacyOnly = await compile(`const section = ${teacherSource.slice(...section.init.range)};`, 'section', {
+    ...teacherContext, personalResourceClass: false, migrationResourceClass: false, showResourceForm: false,
+  });
+  assert.match(renderToStaticMarkup(legacyOnly()), /Esta clase aún no tiene recursos añadidos/);
 });
 
 test('la tarjeta real se renderiza compacta con dos desplegables, sin contador ni previsualización', async () => {

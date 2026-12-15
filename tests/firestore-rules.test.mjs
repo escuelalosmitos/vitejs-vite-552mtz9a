@@ -30,7 +30,8 @@ import {
   serverTimestamp,
   Timestamp,
   updateDoc,
-  where
+  where,
+  writeBatch
 } from 'firebase/firestore';
 import { createMockUserToken } from '@firebase/util';
 import { createLearningHandler } from '../server/learningFollowup.mjs';
@@ -607,6 +608,11 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       await assertFails(setDoc(doc(owner, path, 'aviso-1'), { readAt: serverTimestamp(), extra: true }));
       await assertSucceeds(setDoc(doc(owner, path, 'aviso-1'), { readAt: serverTimestamp() }));
       await assertSucceeds(setDoc(doc(owner, path, 'tablon-2'), { readAt: serverTimestamp() }));
+      const allRead = writeBatch(owner);
+      for (let index = 0; index < 100; index++) {
+        allRead.set(doc(owner, path, `aviso-lote-${index}`), { readAt: serverTimestamp() });
+      }
+      await assertSucceeds(allRead.commit());
       await assertSucceeds(getDocs(collection(owner, path)));
       await assertFails(getDocs(collection(other, path)));
       await assertFails(setDoc(doc(other, path, 'aviso-1'), { readAt: serverTimestamp() }));

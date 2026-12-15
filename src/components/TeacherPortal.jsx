@@ -17,8 +17,10 @@ import { reconcileAttendedAbsence } from './absenceAttendanceReconciliation.js';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
 import ClassLearningGroupTasks from './ClassLearningGroupTasks.jsx';
 import LearningTaskForm from './LearningTaskForm.jsx';
+import { getLogbookUpdate } from './logbookFormatting.js';
 import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningPilotAssignmentsEnabled, learningSchoolFollowup, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
 
+const LogbookEditor = React.lazy(() => import('./LogbookEditor.jsx'));
 const INSTRUMENTOS = ["Guitarra", "Canto", "Teclado", "Batería", "Bajo", "Ukelele", "Armónica", "Sensibilización", "Violín"];
 const LEGACY_CENTER_NAMES = ["Tarragona", "Reus"];
 const LEGACY_ROOM_NAMES = ["Sala 1", "Sala 2", "Sala 3"];
@@ -3228,6 +3230,8 @@ ${report?.closingDutyRequired === true
       duration: scheduledClass.duration || 60,
       notes: scheduledClass.notes || '',
       originalNotes: scheduledClass.notes || '',
+      notesFormat: scheduledClass.notesFormat || '',
+      originalNotesFormat: scheduledClass.notesFormat || '',
       resources: Array.isArray(scheduledClass.resources) ? scheduledClass.resources : [],
       notesUpdatedAt: scheduledClass.notesUpdatedAt || null,
       notesUpdatedBy: scheduledClass.notesUpdatedBy || '',
@@ -3331,6 +3335,8 @@ Alumnos activos reales: ${stats.active}${stats.total !== stats.active ? ` / ${st
           duration: latestSub.duration || 60,
           notes: latestSub.notes || '',
           originalNotes: latestSub.originalNotes || latestSub.notes || '',
+          notesFormat: latestSub.notesFormat || '',
+          originalNotesFormat: latestSub.notesFormat || '',
           resources: Array.isArray(latestSub.resources) ? latestSub.resources : [],
           notesUpdatedAt: latestSub.notesUpdatedAt || null,
           notesUpdatedBy: latestSub.notesUpdatedBy || '',
@@ -3363,10 +3369,6 @@ Alumnos activos reales: ${stats.active}${stats.total !== stats.active ? ` / ${st
       console.error('Error al asumir sustitución', e);
       showNotification({ type: 'error', text: e.message || 'Error al asumir la clase.' });
     }
-  };
-
-  const handleSessionFieldChange = (field, value) => {
-    setCurrentSession({ ...currentSession, [field]: value });
   };
 
   const handleStatusChange = (id, newStatus) => {
@@ -3493,12 +3495,7 @@ Alumnos activos reales: ${stats.active}${stats.total !== stats.active ? ` / ${st
         finalExceptions[date] = exceptionsForDate;
       }
 
-      const notesChanged = String(currentSession.notes || '') !== String(currentSession.originalNotes || '');
-      const notesUpdatePayload = notesChanged ? {
-        notesUpdatedAt: new Date().toISOString(),
-        notesUpdatedBy: user.email,
-        notesUpdatedByName: getOfficialTeacherName()
-      } : {};
+      const notesUpdatePayload = getLogbookUpdate(currentSession, user.email, getOfficialTeacherName());
 
       const targetPath = doc(db, currentSession.refPath); 
         
@@ -3518,7 +3515,6 @@ Alumnos activos reales: ${stats.active}${stats.total !== stats.active ? ` / ${st
           subject: currentSession.subject,
           capacity: currentSession.capacity,
           duration: persistedSchedule.duration || 60,
-          notes: currentSession.notes,
           ...notesUpdatePayload,
           cancelledDates: currentSession.cancelledDates || [],
           students: templateStudents,
@@ -3706,12 +3702,7 @@ Alumnos activos reales: ${stats.active}${stats.total !== stats.active ? ` / ${st
 
       const finalNotes = currentSession.notes || '';
 
-      const notesChanged = String(currentSession.notes || '') !== String(currentSession.originalNotes || '');
-      const notesUpdatePayload = notesChanged ? {
-        notesUpdatedAt: new Date().toISOString(),
-        notesUpdatedBy: user.email,
-        notesUpdatedByName: getOfficialTeacherName()
-      } : {};
+      const notesUpdatePayload = getLogbookUpdate(currentSession, user.email, getOfficialTeacherName());
       const effectiveNotesUpdatedAt = notesUpdatePayload.notesUpdatedAt || currentSession.notesUpdatedAt || null;
       const effectiveNotesUpdatedBy = notesUpdatePayload.notesUpdatedBy || currentSession.notesUpdatedBy || '';
       const effectiveNotesUpdatedByName = notesUpdatePayload.notesUpdatedByName || currentSession.notesUpdatedByName || '';
@@ -3906,7 +3897,6 @@ Alumnos activos reales: ${stats.active}${stats.total !== stats.active ? ` / ${st
         subject: currentSession.subject,
         capacity: currentSession.capacity,
         duration: persistedSchedule.duration || 60,
-        notes: currentSession.notes,
         ...notesUpdatePayload,
         cancelledDates: currentSession.cancelledDates || [],
         exceptions: currentSession.exceptions || {}
@@ -4051,6 +4041,8 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
         duration: classData.duration || 60,
         notes: classData.notes || '',
         originalNotes: classData.originalNotes || classData.notes || '',
+        notesFormat: classData.notesFormat || '',
+        originalNotesFormat: classData.notesFormat || '',
         resources: Array.isArray(classData.resources) ? classData.resources : [],
         notesUpdatedAt: classData.notesUpdatedAt || null,
         notesUpdatedBy: classData.notesUpdatedBy || '',
@@ -5564,12 +5556,14 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
                         ⚠️ Este cuaderno lleva más de 30 días sin actualizarse. Revísalo si la clase ha avanzado o se han mandado nuevos deberes.
                       </p>
                     )}
-                    <textarea 
-                      placeholder="Ejercicios, tareas, estado de los alumnos..." 
-                      value={currentSession.notes} 
-                      onChange={(e) => handleSessionFieldChange('notes', e.target.value)} 
-                      className="w-full p-4 bg-amber-50/40 border-2 border-amber-100 rounded-xl focus:border-amber-400 outline-none text-slate-800 font-medium text-sm min-h-[100px] resize-y transition-colors" 
-                    />
+                    <React.Suspense fallback={<p role="status" className="text-sm">Cargando bitácora…</p>}>
+                      <LogbookEditor
+                        key={currentSession.refPath}
+                        notes={currentSession.notes || ''}
+                        notesFormat={currentSession.notesFormat || ''}
+                        onChange={values => setCurrentSession(previous => previous ? { ...previous, ...values } : previous)}
+                      />
+                    </React.Suspense>
                   </div>
 
                   {renderClassResourcesSection()}

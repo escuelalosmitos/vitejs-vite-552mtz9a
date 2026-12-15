@@ -1,3 +1,21 @@
+.class-logbook {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.class-logbook p {
+  margin: 0;
+  min-height: 1.4em;
+}
+
+.class-logbook ul,
+.class-logbook ol {
+  padding-inline-start: 1.5em;
+}
+
+.class-logbook ul { list-style-type: disc; }
+.class-logbook ol { list-style-type: decimal; }
+
 :root {
   --text: #6b6375;
   --text-h: #08060d;

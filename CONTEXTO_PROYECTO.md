@@ -271,3 +271,11 @@ La ficha de Alumnos en Administración dispone de Seguimiento entre Historial y 
 «Añadir recurso» acepta archivos restringidos de la unidad Profesorado y de sus subcarpetas cuando `LEARNING_DRIVE_SHARED_DRIVE_ID` en Vercel y `RESOURCES_SHARED_DRIVE` en el verificador de Apps Script identifican la misma unidad. El servidor contrasta el ID y la versión de Drive con la respuesta del verificador, que utiliza solo lectura de metadatos. Los accesos directos se validan sobre el archivo real. Los recursos de la carpeta privada anterior se siguen verificando con el circuito original.
 
 La cuenta técnica de producción necesita el rol Lector en Profesorado. El portal guarda la referencia cifrada y verifica la asignación y matrícula antes de servir cada recurso. El acceso desde Drive sigue dependiendo de sus propios permisos. La prueba con Edea en Preview abrió un PDF de tres páginas de la subcarpeta Prueba con permisos comprobados por la cuenta de la escuela.
+
+## Bitácora, visibilidad de Mi seguimiento y ocupación de grupos — 15 de diciembre de 2026
+
+Preparado en la rama local `codex/bitacora-ocupacion-20261215` sobre `4047c3e`. La bitácora del profesor admite negrita, cursiva, subrayado, listas con viñetas y listas numeradas. El portal guarda el formato junto al texto plano de la clase y conserva las bitácoras previas. En el alumno se muestra encima de Mi seguimiento. Si las dos listas están vacías, Mi seguimiento se oculta. Si solo hay tareas en Repaso, se abre esa vista.
+
+Administración muestra la ocupación actual de grupos por profesor en Actividad y faltas, independiente del periodo de los registros de actividad. Suma el alumnado fijo activo y la capacidad de los turnos recurrentes operativos con dos plazas o más. Incluye los grupos completos y los grupos que actualmente tienen un solo alumno. Las clases individuales, hibernadas y sin capacidad definida quedan fuera. El coste empresarial evitado conserva la exclusión existente de Paco.
+
+Pasaron la compilación, 296 pruebas de aplicación y 59 del emulador de Firestore. Se verificó el guardado del formato por el profesorado autorizado, su rechazo fuera de ese permiso y la lectura en el portal sin migración de las notas existentes. La rama y el ajuste de reglas están pendientes de publicación.

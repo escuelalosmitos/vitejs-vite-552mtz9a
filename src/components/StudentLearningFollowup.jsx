@@ -12,7 +12,7 @@ const formatDate = value => Number.isFinite(Date.parse(value))
   ? new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'Europe/Madrid' }).format(new Date(value)) : '';
 const isPilotVideo = entry => Boolean(learningMigrationClassPath && entry.resourceType?.startsWith('video/'));
 
-export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false, allowAdd = false, onTasksChange, crm = false, crmEntries }) {
+export default function StudentLearningFollowup({ user, studentId, classPath, enrollmentPath, subject, resources = [], readOnly = false, allowArchive = false, allowAdd = false, onTasksChange, crm = false, crmEntries, hideWhenEmpty = false, emptyMessage = '' }) {
   const [params, setParams] = useState(null);
   const [entries, setEntries] = useState([]);
   const [cursor, setCursor] = useState('');
@@ -21,16 +21,37 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
   const [writing, setWriting] = useState(false);
   const [requestId, setRequestId] = useState('');
   const [videoId, setVideoId] = useState('');
+  const [hasTasks, setHasTasks] = useState(null);
 
   const load = useCallback(async (archived, pageCursor = '', signal) => {
     if (!pageCursor) setVideoId('');
+    if (hideWhenEmpty && signal) setHasTasks(null);
     setBusy(true);
     setWriting(false);
     setError('');
     const next = { studentId, classPath, enrollmentPath, subject, archived };
+    const list = (state, cursor) => requestFollowup(user, {
+      ...next, archived: state, action: crm ? 'crmList' : 'list', cursor,
+    }, signal);
     try {
-      const data = crmEntries ? adminStudentLearningPage(crmEntries, subject, archived, pageCursor)
-        : await requestFollowup(user, { ...next, action: crm ? 'crmList' : 'list', cursor: pageCursor }, signal);
+      let data = crmEntries ? adminStudentLearningPage(crmEntries, subject, archived, pageCursor)
+        : await list(archived, pageCursor);
+      if (hideWhenEmpty && signal) {
+        const findVisiblePage = async (state, page) => {
+          while (!page.entries.length && page.cursor && !signal.aborted) {
+            const previousCursor = page.cursor;
+            page = await list(state, previousCursor);
+            if (page.cursor === previousCursor) throw new Error('No se pudo completar la consulta de seguimiento.');
+          }
+          return page;
+        };
+        data = await findVisiblePage(false, data);
+        if (!data.entries.length && !signal.aborted) {
+          next.archived = true;
+          data = await findVisiblePage(true, await list(true, ''));
+        }
+        if (!signal.aborted) setHasTasks(data.entries.length > 0);
+      }
       if (signal?.aborted) return;
       setParams(next);
       setEntries(items => pageCursor ? [...items, ...data.entries] : data.entries);
@@ -40,7 +61,7 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
     } finally {
       if (!signal?.aborted) setBusy(false);
     }
-  }, [user, studentId, classPath, enrollmentPath, subject, crm, crmEntries]);
+  }, [user, studentId, classPath, enrollmentPath, subject, crm, crmEntries, hideWhenEmpty]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -82,6 +103,12 @@ export default function StudentLearningFollowup({ user, studentId, classPath, en
     } finally {
       setBusy(false);
     }
+  }
+
+  if (hideWhenEmpty && hasTasks !== true) {
+    if (error) return <p role="alert" className="text-sm">{error}</p>;
+    if (hasTasks === null) return <p role="status" className="text-sm">Comprobando tareas…</p>;
+    return emptyMessage ? <p className="text-sm">{emptyMessage}</p> : null;
   }
 
   if (writing) return (

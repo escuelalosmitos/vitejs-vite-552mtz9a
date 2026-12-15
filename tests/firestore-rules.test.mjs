@@ -1254,6 +1254,14 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       await assertSucceeds(updateDoc(doc(db, `${ROOT}/users/${OTHER_TEACHER.uid}/recurringClasses/class-temporary-shared`), {
         notes: 'Trabajo durante el cambio temporal'
       }));
+      const formattedNotes = { notes: 'Bitácora', notesFormat: '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Bitácora","marks":[{"type":"bold"}]}]}]}' };
+      await assertSucceeds(updateDoc(doc(db, `${ROOT}/users/${TEACHER.uid}/recurringClasses/class-own`), formattedNotes));
+      const temporaryClassPath = `${ROOT}/users/${OTHER_TEACHER.uid}/recurringClasses/class-temporary-shared`;
+      await assertSucceeds(updateDoc(doc(db, temporaryClassPath), formattedNotes));
+      await assertFails(updateDoc(doc(db, temporaryClassPath), { notesFormat: false }));
+      await assertFails(updateDoc(doc(db, `${ROOT}/users/${OTHER_TEACHER.uid}/recurringClasses/class-other`), formattedNotes));
+      const studentWithAccess = authenticated(testEnv, STUDENT);
+      await assertFails(updateDoc(doc(studentWithAccess, temporaryClassPath), formattedNotes));
       await assertFails(updateDoc(doc(db, `${ROOT}/users/${OTHER_TEACHER.uid}/recurringClasses/class-temporary-shared`), {
         capacity: 99
       }));

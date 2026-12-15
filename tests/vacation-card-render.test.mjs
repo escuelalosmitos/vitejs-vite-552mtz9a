@@ -9,9 +9,16 @@ import { createServer, transformWithOxc } from 'vite';
 import * as jsxRuntime from 'react/jsx-runtime';
 import * as challengeUtils from '../src/components/vacationChallengeUtils.js';
 import * as challengeContent from '../src/components/tempoChallengeContent.js';
+import { getLogbookUpdate, editorLogbookContent, saveFormattedLogbook, readFormattedLogbook } from '../src/components/logbookFormatting.js';
 const { isUnreadVacationAttempt } = challengeUtils;
 
 test('el portal del alumno conserva la bitácora y Mi seguimiento en todos los turnos sin volver a mostrar los recursos por clase', async () => {
+  const viewer = await readFile('src/components/LogbookContent.jsx', 'utf8');
+  const { code: viewerCode } = await transformWithOxc(viewer.replace(/^import .*$/gm, '').replace('export default function', 'function'), 'logbook.jsx');
+  const LogbookContent = vm.runInNewContext(`(() => { ${viewerCode}; return LogbookContent; })()`, {
+    require(module) { assert.equal(module, 'react/jsx-runtime'); return jsxRuntime; },
+    createElement, readFormattedLogbook,
+  });
   const source = await readFile('src/components/StudentPortal.jsx', 'utf8');
   const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true }, range: true });
   const portal = ast.body.find(node => node.type === 'ExportDefaultDeclaration').declaration;
@@ -23,7 +30,11 @@ test('el portal del alumno conserva la bitácora y Mi seguimiento en todos los t
     BookOpen: () => null, ArrowRight: () => null, toggleClassTasksPanel() {},
     profile: { id: 'alumna' }, user: {}, learningSchoolFollowup: true,
     getClassRefPath: clase => clase.refPath,
-    StudentLearningFollowup: ({ enrollmentPath }) => createElement('section', { 'data-clase': enrollmentPath }, 'Mi seguimiento')
+    LogbookContent,
+    StudentLearningFollowup: ({ enrollmentPath, hideWhenEmpty }) => {
+      assert.equal(hideWhenEmpty, true);
+      return createElement('section', { 'data-clase': enrollmentPath }, 'Mi seguimiento');
+    }
   });
   const refPath = 'artifacts/app/users/elia/recurringClasses/reus';
   const resources = [
@@ -38,8 +49,9 @@ test('el portal del alumno conserva la bitácora y Mi seguimiento en todos los t
     assert.match(markup, /Tareas de la semana/);
     assert.ok(markup.includes(notes));
     assert.match(markup, /class="text-left"><h4/);
-    assert.match(markup, /<p class="[^"]*bg-\[#fdfcf8\][^"]*text-slate-800[^"]*whitespace-pre-wrap/);
+    assert.match(markup, /class="class-logbook[^"]*bg-\[#fdfcf8\][^"]*text-slate-800/);
     assert.match(markup, /Mi seguimiento/);
+    assert.ok(markup.indexOf('Tareas de la semana') < markup.indexOf('Mi seguimiento'));
     assert.ok(markup.includes(`data-clase="${refPath}"`));
     assert.doesNotMatch(markup, /Recursos de la clase|Recurso (antiguo|protegido antiguo)|antiguo\.pdf/);
   }
@@ -47,6 +59,65 @@ test('el portal del alumno conserva la bitácora y Mi seguimiento en todos los t
   assert.match(notesOnly, /Practicar el acompañamiento/);
   assert.doesNotMatch(notesOnly, /Mi seguimiento|Recurso antiguo/);
   assert.equal(renderPanel(options), null);
+
+  const formatted = saveFormattedLogbook({
+    type: 'doc', content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Ritmo < prueba', marks: [{ type: 'bold' }, { type: 'underline' }] }] },
+      { type: 'orderedList', attrs: { start: 3 }, content: [{ type: 'listItem', content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Repetir', marks: [{ type: 'italic' }, { type: 'link' }] }] },
+      ] }] },
+    ],
+  });
+  const markup = renderToStaticMarkup(createElement(LogbookContent, formatted));
+  assert.match(markup, /<u><strong>Ritmo &lt; prueba<\/strong><\/u>/);
+  assert.match(markup, /<ol start="3"><li><p><em>Repetir<\/em><\/p><\/li><\/ol>/);
+  assert.doesNotMatch(markup, /<a[ >]/);
+  assert.equal(readFormattedLogbook('Editado desde Admin', formatted.notesFormat), null);
+  assert.equal(saveFormattedLogbook(editorLogbookContent(notes)).notes, notes);
+  const formatOnlyUpdate = getLogbookUpdate({ ...formatted, originalNotes: formatted.notes }, 'teacher@example.test', 'Profe');
+  assert.equal(formatOnlyUpdate.notesFormat, formatted.notesFormat);
+});
+
+test('Mi seguimiento se oculta sin asignaciones y abre Repaso si solo quedan tareas allí', async () => {
+  const source = await readFile('src/components/StudentLearningFollowup.jsx', 'utf8');
+  const { code } = await transformWithOxc(source.replace(/^import .*$/gm, '').replace('export default function', 'function'), 'student-followup.jsx');
+  const archivedTask = { id: 'repaso', title: 'Revisar el ritmo', archivedAt: '2026-12-15T12:00:00Z' };
+  async function renderLists(pending, archived) {
+    const calls = [];
+    const state = [];
+    let position = 0;
+    let hookRan = false;
+    const View = vm.runInNewContext(`(() => { ${code}; return StudentLearningFollowup; })()`, {
+      require(module) { assert.equal(module, 'react/jsx-runtime'); return jsxRuntime; },
+      AbortController,
+      useState(initial) {
+        const index = position++;
+        if (!(index in state)) state[index] = initial;
+        return [state[index], value => { state[index] = typeof value === 'function' ? value(state[index]) : value; }];
+      },
+      useCallback: callback => callback,
+      useEffect(effect) { if (!hookRan) { hookRan = true; effect(); } },
+      async requestFollowup(_, params) {
+        calls.push(params.archived);
+        return { entries: params.archived ? archived : pending, cursor: '' };
+      },
+    });
+    const element = createElement(View, { subject: 'Guitarra', studentId: 'alumna', hideWhenEmpty: true });
+    renderToStaticMarkup(element);
+    await new Promise(resolve => setImmediate(resolve));
+    position = 0;
+    return { html: renderToStaticMarkup(element), calls };
+  }
+  const empty = await renderLists([], []);
+  assert.equal(empty.html, '');
+  assert.deepEqual(empty.calls, [false, true]);
+  const review = await renderLists([], [archivedTask]);
+  assert.match(review.html, /aria-pressed="true"[^>]*>Repaso<\/button>/);
+  assert.match(review.html, /Revisar el ritmo/);
+  assert.deepEqual(review.calls, [false, true]);
+  const pending = await renderLists([{ id: 'pendiente', title: 'Practicar acordes' }], []);
+  assert.match(pending.html, /Practicar acordes/);
+  assert.deepEqual(pending.calls, [false]);
 });
 
 test('las dos entradas comparten el formulario de tarea y el seguimiento individual oculta la lista al abrirlo', async () => {

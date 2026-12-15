@@ -2574,6 +2574,46 @@ export default function StudentPortal({ user, logout, db, storage, appId }) {
     item.areaUnread && (item.explicitRead || item.key > String(profile?.lastSeenNotificationTray || ''))
   ));
   const hasUnreadNotificationTray = newTrayNotifications.length > 0;
+  const unreadTrayKeys = new Set(newTrayNotifications.map(item => item.key));
+
+  const markAllTrayNotificationsRead = async () => {
+    const studentId = profile?.id;
+    if (!studentId || savingNoticeRead || !newTrayNotifications.length) return;
+    const studentRef = doc(db, 'artifacts', appId, 'students', studentId);
+    const receiptIds = [...new Set(newTrayNotifications.filter(item => item.explicitRead)
+      .map(item => item.type === 'tray_notice' ? `aviso-${item.id}` : `tablon-${item.id}`))];
+    const seenKey = newTrayNotifications.find(item => !item.explicitRead)?.key;
+
+    setSavingNoticeRead('all');
+    setNoticeReadError('');
+    try {
+      const batchSize = 100;
+      for (let offset = 0; offset < receiptIds.length; offset += batchSize) {
+        const batch = writeBatch(db);
+        for (const receiptId of receiptIds.slice(offset, offset + batchSize)) {
+          batch.set(doc(studentRef, 'noticeReads', receiptId), { readAt: serverTimestamp() });
+        }
+        await batch.commit();
+      }
+
+      if (seenKey) {
+        const confirmedKey = await runTransaction(db, async transaction => {
+          const current = await transaction.get(studentRef);
+          const currentKey = String(current.data()?.lastSeenNotificationTray || '');
+          if (currentKey >= seenKey) return currentKey;
+          transaction.update(studentRef, { lastSeenNotificationTray: seenKey });
+          return seenKey;
+        });
+        setProfile(previous => previous?.id === studentId && confirmedKey > String(previous.lastSeenNotificationTray || '')
+          ? { ...previous, lastSeenNotificationTray: confirmedKey } : previous);
+      }
+    } catch (error) {
+      console.error('No se pudieron marcar todas las notificaciones como leídas:', error);
+      setNoticeReadError('all');
+    } finally {
+      setSavingNoticeRead('');
+    }
+  };
 
   const formatPortalNotificationTime = (timestamp) => {
     if (!timestamp) return '';
@@ -6358,10 +6398,19 @@ END:VCALENDAR`;
                 <div>
                   <h2 className="font-black uppercase tracking-tight text-slate-900">Notificaciones</h2>
                   <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-400 mt-0.5">
-                    {portalNotifications.filter(item => item.areaUnread).length > 0
-                      ? `${portalNotifications.filter(item => item.areaUnread).length} pendiente(s) de consultar`
-                      : 'Todo consultado'}
+                    {hasUnreadNotificationTray
+                      ? `${newTrayNotifications.length} sin leer`
+                      : 'Todo leído'}
                   </p>
+                  {(hasUnreadNotificationTray || savingNoticeRead === 'all') && (
+                    <button type="button" disabled={Boolean(savingNoticeRead)} onClick={markAllTrayNotificationsRead}
+                      className="mt-2 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-zinc-100 disabled:opacity-50">
+                      {savingNoticeRead === 'all' ? 'Marcando como leído…' : 'Marcar todo como leído'}
+                    </button>
+                  )}
+                  {noticeReadError === 'all' && <p role="alert" className="mt-2 text-xs text-red-700">
+                    No se pudieron marcar todas las notificaciones. Puedes volver a intentarlo.
+                  </p>}
                 </div>
                 <button type="button" onClick={() => setShowNotificationTray(false)} aria-label="Cerrar notificaciones" className="p-2 bg-zinc-100 text-zinc-500 hover:text-black rounded-xl transition-colors">
                   <X className="w-4 h-4" />
@@ -6382,7 +6431,7 @@ END:VCALENDAR`;
                           <div className="min-w-0 flex-1">
                             <span className="flex items-center gap-2 text-[9px] font-black uppercase tracking-widest text-emerald-700">
                               {item.label} · {formatPortalNotificationTime(item.timestamp)}
-                              {item.areaUnread && <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" aria-label="Notificación nueva"></span>}
+                              {unreadTrayKeys.has(item.key) && <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" aria-label="Notificación nueva"></span>}
                             </span>
                             <strong className="block text-sm font-black text-slate-900 mt-1 leading-tight">{item.title}</strong>
                             <p className="text-[11px] font-medium text-zinc-600 mt-2 leading-relaxed whitespace-pre-wrap break-words">{item.description}</p>
@@ -6409,7 +6458,7 @@ END:VCALENDAR`;
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center gap-2 text-[9px] font-black uppercase tracking-widest text-zinc-400">
                             {item.label} · {formatPortalNotificationTime(item.timestamp)}
-                            {item.areaUnread && <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" aria-label="Contenido pendiente de consultar"></span>}
+                            {unreadTrayKeys.has(item.key) && <span className="w-2 h-2 rounded-full bg-red-500 shrink-0" aria-label="Contenido pendiente de consultar"></span>}
                           </span>
                           <strong className="block text-sm font-black text-slate-900 mt-1 leading-tight truncate">{item.title}</strong>
                           <span className="text-[11px] font-medium text-zinc-500 mt-1 leading-snug" style={{ display: '-webkit-box', WebkitLineClamp: 5, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{item.description}</span>
@@ -6428,9 +6477,6 @@ END:VCALENDAR`;
                 </div>
               )}
 
-              <div className="px-4 py-3 bg-zinc-50 border-t border-zinc-100">
-                <p className="text-[10px] font-bold text-zinc-500 leading-relaxed">Las bolitas de Extras y Tablón permanecen hasta que visites cada contenido.</p>
-              </div>
             </section>
           )}
         </div>

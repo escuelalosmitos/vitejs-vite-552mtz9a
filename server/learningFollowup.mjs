@@ -303,7 +303,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
           group.versions.push({ id, editVersion: entry.editVersion });
         }
       }
-      const tasks = [...groups.values()].filter(group => group.students.length > 1 || group.id.includes('~'))
+      const tasks = [...groups.values()]
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || b.id.localeCompare(a.id));
       return reply({
         tasks: tasks.map(({ latest, versions, ...group }) => group.id.includes('~') ? {

@@ -97,6 +97,44 @@ test('la bandeja personal carga por ID y permite leer y marcar sin formulario de
   assert.deepEqual(JSON.parse(JSON.stringify(writes[0][1])), { readAt: 'server-time' });
 });
 
+test('marcar todo en la campanita registra los avisos pendientes y conserva el último marcador de lectura', async () => {
+  const portal = await readFile('src/components/StudentPortal.jsx', 'utf8');
+  const ast = parse(portal, { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true }, range: true });
+  const component = ast.body.find(node => node.type === 'ExportDefaultDeclaration').declaration;
+  const handler = component.body.body.flatMap(node => node.declarations || [])
+    .find(node => node.id.name === 'markAllTrayNotificationsRead');
+  let profile = { id: 'student', lastSeenNotificationTray: '0001' };
+  const commits = [], feedback = [];
+  const markAll = vm.runInNewContext(`(${portal.slice(...handler.init.range)})`, {
+    profile, appId: 'app', db: 'db', savingNoticeRead: '',
+    newTrayNotifications: [
+      { key: '0002', id: 'taller', type: 'workshop' },
+      { id: 'publicacion', type: 'announcement', explicitRead: true },
+      ...Array.from({ length: 100 }, (_, id) => ({ id, type: 'tray_notice', explicitRead: true })),
+    ],
+    doc: (root, ...parts) => [root, ...parts].join('/'),
+    serverTimestamp: () => 'server-time',
+    writeBatch() {
+      const operations = [];
+      return { set: (...args) => operations.push(args), commit: async () => commits.push(operations) };
+    },
+    runTransaction: (_, fn) => fn({
+      get: async () => ({ data: () => ({ lastSeenNotificationTray: '0003' }) }),
+      update() { assert.fail('La lectura de otra sesión es más reciente'); },
+    }),
+    setSavingNoticeRead: value => feedback.push(value),
+    setNoticeReadError: value => assert.equal(value, ''),
+    setProfile: update => { profile = update(profile); },
+  });
+  await markAll();
+  assert.deepEqual(commits.map(batch => batch.length), [100, 1]);
+  assert.equal(commits[0][0][0], 'db/artifacts/app/students/student/noticeReads/tablon-publicacion');
+  assert.equal(commits[0][0][1].readAt, 'server-time');
+  assert.equal(commits[1][0][0], 'db/artifacts/app/students/student/noticeReads/aviso-99');
+  assert.equal(profile.lastSeenNotificationTray, '0003');
+  assert.deepEqual(feedback, ['all', '']);
+});
+
 test('el envío personal conserva destinatarios e identidad del mensaje al reintentar y evita doble envío', async () => {
   const calls = [];
   const view = await personalView('PersonalMessageComposer', { db: {}, appId: 'app', user: { email: 'admin@example.com' }, recipients: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], onClose() {} }, {

@@ -4498,12 +4498,13 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
             students={getResourceAssignableStudents(currentSession)} version={groupTasksVersion} />
         )}
 
-        {resources.length === 0 ? (
+        {resources.length === 0 && !personalResourceClass && !migrationResourceClass && (
           <div className="p-5 rounded-2xl border-2 border-dashed border-zinc-200 bg-zinc-50 text-center">
             <p className="text-xs font-black text-zinc-400 uppercase tracking-widest">Esta clase aún no tiene recursos añadidos.</p>
-            {!personalResourceClass && !migrationResourceClass && <p className="text-[11px] font-medium text-zinc-400 mt-1">Puedes enlazar carpetas o archivos de Google Drive sin subir nada a la plataforma.</p>}
+            <p className="text-[11px] font-medium text-zinc-400 mt-1">Puedes enlazar carpetas o archivos de Google Drive sin subir nada a la plataforma.</p>
           </div>
-        ) : (
+        )}
+        {resources.length > 0 && (
           <div className="space-y-3">
             {resources.map(resource => {
               const safeUrl = getSafeClassResourceUrl(resource.url);

@@ -893,17 +893,22 @@ test('el profesorado asigna, corrige destinatarios y retira tareas nuevas durant
   const managed = () => send('teacher', listGroup).then(response => response.json());
   const initial = await managed();
   assert.deepEqual(initial.eligibleStudentIds, ['alumno', 'otro']);
-  assert.deepEqual(initial.tasks.map(task => [task.id, task.title, task.students]), [
+  const newTasks = initial.tasks.filter(task => task.edit);
+  assert.deepEqual(newTasks.map(task => [task.id, task.title, task.students]), [
     [classTaskId, 'Practicar', [{ id: 'alumno', archived: false }, { id: 'otro', archived: false }]],
     [personalId, 'Hoja nueva', [{ id: 'alumno', archived: false }]]
   ]);
-  assert.equal(initial.tasks[0].edit.notes, 'Dos vueltas');
-  assert.match(initial.tasks[1].edit.version, /^[a-f0-9]{64}$/);
+  assert.equal(newTasks[0].edit.notes, 'Dos vueltas');
+  assert.match(newTasks[1].edit.version, /^[a-f0-9]{64}$/);
+  const individualImport = initial.tasks.find(task => task.id === legacy.id);
+  assert.equal(individualImport?.title, 'Hoja anterior');
+  assert.deepEqual(individualImport.students, [{ id: 'alumno', archived: false }]);
+  assert.equal(individualImport.edit, undefined);
   assert.deepEqual(await (await send('teacher', archiveGroup)).json(), { count: 1 });
   assert.deepEqual(await (await send('teacher', archiveGroup)).json(), { count: 1 });
   assert.deepEqual((await list('school-pupil', 'alumno', true)).entries.map(entry => entry.id), [classTaskId]);
   assert.deepEqual((await list('another-pupil', 'otro')).entries.map(entry => entry.id), [classTaskId]);
-  assert.deepEqual((await (await send('teacher', listGroup)).json()).tasks[0].students,
+  assert.deepEqual((await managed()).tasks.find(task => task.id === classTaskId).students,
     [{ id: 'alumno', archived: true }, { id: 'otro', archived: false }]);
   const separateTask = { action: 'archive', studentId: 'alumno', entryId: classTaskId, classPath: active, archived: false };
   assert.equal((await send('teacher', separateTask)).status, 200);
@@ -934,6 +939,7 @@ test('el profesorado asigna, corrige destinatarios y retira tareas nuevas durant
   assert.equal((await send('another-pupil', { ...media, studentId: 'otro' }, 'GET')).status, 403);
 
   assert.equal((await send('teacher', archive)).status, 200);
+  assert.equal((await send('school-pupil', media, 'GET')).status, 200);
   const getVersion = async () => (await managed()).tasks.find(task => task.id === personalId)?.edit.version;
   const edit = { action: 'editAssignment', classPath: active, entryId: personalId, version: await getVersion(),
     title: 'Hoja corregida', notes: 'Se trabaja despacio', targetStudentIds: ['alumno', 'otro'],

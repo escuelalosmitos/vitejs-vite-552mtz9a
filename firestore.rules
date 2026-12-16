@@ -1412,6 +1412,22 @@ service cloud.firestore {
           && studentNotifiesOwnAbsence(appId)
         ));
 
+        match /privateNotes/internal {
+          function canManageInternalNote() {
+            return isAdmin() || (isTeacher(appId)
+              && teacherCanReadClass(appId, userId, get(learningClassPath(appId, userId, classId)).data));
+          }
+
+          function validInternalNote() {
+            return request.resource.data.keys().hasOnly(['text', 'updatedAt'])
+              && request.resource.data.text is string && request.resource.data.text.size() <= 4000
+              && request.resource.data.updatedAt == request.time;
+          }
+
+          allow get: if canManageInternalNote();
+          allow create, update: if canManageInternalNote() && validInternalNote();
+        }
+
         match /personalResourceAssignments/{requestId} {
           allow get: if teacherManagesLearningClass(appId, userId, classId);
           allow list: if teacherManagesLearningClass(appId, userId, classId) && request.query.limit == 1;

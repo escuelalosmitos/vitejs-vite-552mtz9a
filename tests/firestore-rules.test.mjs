@@ -1307,6 +1307,36 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       }));
     });
 
+    await t.test('anotaciones de clase: acceso exclusivo de Administración y docentes autorizados', async () => {
+      const classPath = `${ROOT}/users/${TEACHER.uid}/recurringClasses/class-own`;
+      const sharedClassPath = `${ROOT}/users/${OTHER_TEACHER.uid}/recurringClasses/class-temporary-shared`;
+      const teacher = authenticated(testEnv, TEACHER);
+      const colleague = authenticated(testEnv, OTHER_TEACHER);
+      const student = authenticated(testEnv, STUDENT);
+      const admin = authenticated(testEnv, ADMIN);
+      const guest = testEnv.unauthenticatedContext().firestore();
+      const note = database => doc(database, classPath, 'privateNotes', 'internal');
+      const savedNote = { text: 'Indicaciones para el equipo docente', updatedAt: serverTimestamp() };
+
+      await assertSucceeds(getDoc(note(teacher)));
+      await assertSucceeds(setDoc(note(teacher), savedNote));
+      await assertSucceeds(setDoc(doc(teacher, sharedClassPath, 'privateNotes', 'internal'), savedNote));
+      await assertSucceeds(getDoc(doc(colleague, sharedClassPath, 'privateNotes', 'internal')));
+      await assertSucceeds(getDoc(note(admin)));
+      await assertSucceeds(setDoc(note(admin), { ...savedNote, text: 'Nota actualizada' }));
+      await assertSucceeds(getDoc(doc(student, classPath)));
+      for (const database of [student, colleague, guest]) {
+        await assertFails(getDoc(note(database)));
+        await assertFails(setDoc(note(database), savedNote));
+      }
+      await assertFails(getDocs(collection(teacher, classPath, 'privateNotes')));
+      await assertFails(setDoc(doc(teacher, classPath, 'privateNotes', 'other'), savedNote));
+      await assertFails(updateDoc(note(teacher), { ...savedNote, public: true }));
+      await assertFails(updateDoc(note(teacher), { ...savedNote, text: 'a'.repeat(4001) }));
+      await assertFails(updateDoc(note(teacher), { ...savedNote, updatedAt: Timestamp.fromMillis(0) }));
+      assert.equal((await getDoc(note(teacher))).data().text, 'Nota actualizada');
+    });
+
     await t.test('asistencia: repara un aviso archivado y anula sólo un ticket propio no usado con prueba de asistencia', async () => {
       const noticeId = 'aviso-asistencia';
       const recordId = 'registro-asistencia';

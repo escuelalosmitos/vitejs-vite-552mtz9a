@@ -45,6 +45,60 @@ const payrollContext = (records, rate = 23.84, biMonthlySnapshots = [], options 
 };
 const calculate = (...args) => evaluate('currentMonthAvoidedCompanyCost', payrollContext(...args));
 
+test('el detalle de clase incluye las recuperaciones del día y respeta bajas, mantenimientos y recolocaciones', () => {
+  const classPath = 'users/uno/recurringClasses/repetida';
+  const otherPath = 'users/dos/recurringClasses/repetida';
+  const clase = { id: 'repetida', refPath: classPath, subject: 'Canto', students: [
+    { id: 'alta', classStartDate: '2027-01-21' },
+    { id: 'baja', classEndDate: '2027-01-18' },
+    { id: 'mant' },
+    { id: 'fuera' },
+    { id: 'rec1', isRecovery: true, recoveryDate: '2027-01-20' },
+    { id: 'rec2', type: 'recovery', recoveryDate: '2027-01-21' },
+  ] };
+  const context = {
+    todayStr: '2027-01-20', nextMonthEndStr: '2027-02-28',
+    students: ['alta', 'baja', 'mant', 'fuera', 'dentro', 'rec1', 'rec2'].map(id => ({ id, name: id })),
+    maintenancePeriods: [{ studentId: 'mant', from: '2027-01-15', until: '2027-01-30', status: 'active' }],
+    temporaryRelocations: [
+      { studentId: 'fuera', sourceClassId: clase.id, sourceClassRefPath: classPath, targetClassRefPath: otherPath, from: '2027-01-19', until: '2027-01-22' },
+      { studentId: 'dentro', sourceClassRefPath: otherPath, targetClassId: clase.id, targetClassRefPath: classPath, from: '2027-01-19', until: '2027-01-22' },
+    ],
+    recurringClassesOnly: [clase, { ...clase, refPath: otherPath, students: [] }],
+    gestiones: [
+      { id: 'aviso-otra-clase', status: 'pendiente', type: 'aviso_ausencia', requestedClass: clase.id, requestedClassRefPath: otherPath, studentId: 'fuera', absenceDate: '2027-01-20' },
+    ],
+    getStudentClassStartDate: entry => entry.classStartDate || '',
+    getStudentClassEndDate: entry => entry.classEndDate || '',
+    hasStudentClassEndedBeforeDate: (entry, _, date) => Boolean(entry.classEndDate && entry.classEndDate < date),
+    getMonthStartStringFromDate: date => `${date.slice(0, 7)}-01`,
+    addDaysToLocalDateString: () => '2027-01-19',
+    isTemporaryRelocationActiveForDate: (item, date) => item.from <= date && date <= item.until,
+    isAbsenceGestion: item => item.type === 'aviso_ausencia',
+    getAbsenceGestionDate: item => item.absenceDate,
+    formatDateSpanish: date => date,
+    isPunctualClass: teachers.isPunctualClass,
+  };
+  for (const name of ['getArchitectReferenceDate', 'isProjectedMaintenanceActiveForArchitectDate', 'isPendingClassStartEntry',
+    'isArchitectPlanningStudent', 'buildArchitectStudentPlanningRow', 'getGestionClassReferenceIds', 'doesAbsenceGestionMatchClass',
+    'getStudentAbsenceGestionForClassDate', 'isClassRecovery', 'classRecoveriesOnDate', 'matchesRelocationClass', 'getClassStudentModalData']) {
+    context[name] = evaluate(name, context);
+  }
+  const rows = new Map(context.getClassStudentModalData(clase, false, '2027-01-20').map(row => [row.id, row]));
+  assert.equal(rows.get('alta').isFutureStart, true);
+  assert.equal(rows.get('baja').isPastEnd, true);
+  assert.equal(rows.get('mant').maintenance.until, '2027-01-30');
+  assert.equal(rows.get('fuera').isRelocatedOut, true);
+  assert.equal(rows.get('fuera').isActive, false);
+  assert.equal(rows.get('fuera').absenceAnnounced, false);
+  assert.equal(rows.get('dentro').isRelocated, true);
+  assert.equal(rows.get('rec1').isRecovery, true);
+  assert.equal(rows.has('rec2'), false);
+  const tomorrow = context.getClassStudentModalData(clase, false, '2027-01-21');
+  assert.equal(tomorrow.find(row => row.id === 'alta').isActive, true);
+  assert.deepEqual(Array.from(tomorrow.filter(row => row.isRecovery), row => row.id), ['rec2']);
+});
+
 test('ocupación agrupa plazas por docente y excluye individuales, hibernadas y grupos sin capacidad', () => {
   const capacity = [4, 4, 4, 1, 8, null, 2, 1];
   const occupied = [1, 2, 3, 1, 0, 3, 2, 1];

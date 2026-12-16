@@ -1,6 +1,9 @@
 import { mitoversoEvidenceError, mitoversoEarliestActivation, mitoversoMonthlyFee, downloadMitoversoContract, buildMitoversoContractCopy } from './mitoversoContractUtils.js';
 import { mitolockerEvidenceError, downloadMitolockerContract, mitolockerModeLabel } from './mitolockerContractUtils.js';
 import { initializeGymusikCredits, gymusikCreditRef } from './gymusikCreditStore.js';
+import ClassInternalNotes from './ClassInternalNotes.jsx';
+import ClassProjectionDetail from './ClassProjectionDetail.jsx';
+import { classRosterMovements } from './classRosterTimeline.js';
 // AdminPortal · configuración multi-sede dinámica y compatible con datos heredados
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 // HOTFIX 2026-09-29: la apertura particular no depende de sede, instrumento, profesor ni aforo.
@@ -2453,6 +2456,8 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
   const [archSede, setArchSede] = useState('Tarragona');
   const [informeSubTab, setInformeSubTab] = useState('resumen'); // 'resumen', 'sedes', 'instrumentos', 'profesores', 'semaforo'
   const [biProjectionMode, setBiProjectionMode] = useState('actual'); // 'actual' o 'proyeccion'
+  const [biProjectionDateChoice, setBiProjectionDateChoice] = useState('');
+  const [biDetailClassKey, setBiDetailClassKey] = useState('');
   const [biMonthlySnapshots, setBiMonthlySnapshots] = useState([]);
   const [biSnapshotsStatus, setBiSnapshotsStatus] = useState('loading');
   const [avoidedAdjustments, setAvoidedAdjustments] = useState({ month: '', rows: [], status: 'loading' });
@@ -3202,12 +3207,14 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
 
   useEffect(() => {
     if (viewClassModal) {
-      const updatedClass = allClasses.find(c => c.id === viewClassModal.id);
-      if (updatedClass) {
-        setViewClassModal(updatedClass);
+      const matches = allClasses.filter(c => viewClassModal.refPath
+        ? c.refPath === viewClassModal.refPath
+        : c.id === viewClassModal.id);
+      if (matches.length === 1) {
+        setViewClassModal(matches[0]);
       }
     }
-  }, [allClasses, viewClassModal?.id]);
+  }, [allClasses, viewClassModal?.id, viewClassModal?.refPath]);
 
   const loadMoreResolvedGestiones = async () => {
     if (loadingMoreResolvedGestiones || !resolvedGestionesHasMore || !resolvedGestionesCursorRef.current) return;
@@ -3247,6 +3254,9 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
   const todayStr = useMemo(() => getTodayLocalString(), [pollClock]);
   const nextMonthStartStr = useMemo(() => getNextMonthStartString(todayStr), [todayStr]);
   const nextMonthEndStr = useMemo(() => getNextMonthEndString(todayStr), [todayStr]);
+  const biProjectionDate = activeTab === 'informes' && biProjectionMode === 'proyeccion'
+    && biProjectionDateChoice >= nextMonthStartStr && biProjectionDateChoice <= nextMonthEndStr
+    ? biProjectionDateChoice : nextMonthEndStr;
   const getVisibleSchoolDates = dates => [...(dates || [])]
     .filter(date => showPastSchoolDates || String(date || '') >= todayStr)
     .sort();
@@ -4290,7 +4300,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     );
   };
 
-  const biProjectionInputs = useMemo(() => {
+  const buildBiProjectionInputs = (referenceDate, monthStart = nextMonthStartStr, monthEnd = nextMonthEndStr) => {
     const cloneClasses = source => source.map(clase => ({
       ...clase,
       students: (clase.students || []).map(studentEntry => ({ ...studentEntry }))
@@ -4318,7 +4328,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     gestiones.forEach(gestion => {
       if (gestion.status !== 'completado' || gestion.consolidatedAt || !['baja', 'baja_servicios'].includes(gestion.type)) return;
       const effectiveDate = getConfirmedEffectiveDate(gestion);
-      if (!effectiveDate || effectiveDate > nextMonthStartStr) return;
+      if (!effectiveDate || effectiveDate > referenceDate) return;
       const studentInfo = confirmedStudentById.get(gestion.studentId);
       if (!studentInfo) return;
       Object.assign(studentInfo, serviceCancellationPatch(gestion, studentInfo));
@@ -4356,39 +4366,46 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       return studentById.get(gestion.studentId);
     };
     const getProjectionEffectiveDate = gestion => {
+      if (gestion.type === 'mantenimiento') return getMaintenancePeriodFromGestion(gestion).from;
       const explicit = normalizeGestionDateString(
-        gestion.effectiveStartDate || gestion.scheduledStartDate || gestion.newClassStartDate ||
-        gestion.classStartDate || gestion.scheduledEffectiveDate ||
+        gestion.effectiveStartDate || gestion.scheduledClassStartDate || gestion.scheduledStartDate || gestion.newClassStartDate ||
+        gestion.classStartDate || gestion.scheduledEffectiveDate || gestion.bajaEffectiveDate ||
         (gestion.type === 'ampliar_clases' ? gestion.requestedClassStartDate : '') || ''
       );
       return explicit || getMonthStartFromGestionTarget(gestion);
     };
-    const shouldAffectNextMonth = effectiveDate => !effectiveDate || effectiveDate <= nextMonthEndStr;
     const setStudentEntryEnd = (clase, studentId, effectiveDate) => {
       if (!clase || !studentId) return false;
       const endDate = addDaysToLocalDateString(effectiveDate || nextMonthStartStr, -1);
       let changed = false;
       clase.students = (clase.students || []).map(studentEntry => {
         if (studentEntry.id !== studentId || !isFixedClassStudent(studentEntry)) return studentEntry;
+        const previousEnd = getStudentClassEndDate(studentEntry);
+        if (previousEnd && previousEnd < endDate) return studentEntry;
         changed = true;
-        return { ...studentEntry, classEndDate: endDate, scheduledEndDate: endDate, biProjectedPending: true };
+        return { ...studentEntry, classEndDate: endDate, scheduledEndDate: endDate, biProjectedPending: true, biPendingEnd: true };
       });
       return changed;
     };
     const addStudentToProjectedClass = (clase, studentInfo, gestion, effectiveDate) => {
       if (!clase || !studentInfo?.id) return false;
-      const existing = (clase.students || []).some(studentEntry => studentEntry.id === studentInfo.id && isFixedClassStudent(studentEntry));
+      const start = effectiveDate || nextMonthStartStr;
+      const existing = (clase.students || []).some(studentEntry => {
+        const end = getStudentClassEndDate(studentEntry, studentInfo);
+        return studentEntry.id === studentInfo.id && isFixedClassStudent(studentEntry) && (!end || end >= start);
+      });
       if (existing) return false;
       clase.students = [...(clase.students || []), {
         id: studentInfo.id,
         name: studentInfo.useAlias && studentInfo.alias ? studentInfo.alias : (studentInfo.name || gestion.studentName || 'Alumno'),
         email: studentInfo.email || gestion.studentEmail || gestion.email || '',
-        classStartDate: effectiveDate || nextMonthStartStr,
-        scheduledStartDate: effectiveDate || nextMonthStartStr,
+        classStartDate: start,
+        scheduledStartDate: start,
         status: 'present',
         isPaused: false,
         isRecovery: false,
-        biProjectedPending: true
+        biProjectedPending: true,
+        biPendingStart: true
       }];
       return true;
     };
@@ -4397,9 +4414,12 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       .filter(gestion => gestion.status === 'pendiente' && (
         PROJECTABLE_GESTION_TYPES.has(gestion.type) || isExtraServiceGestionType(gestion.type)
       ))
-      .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0))
+      .sort((a, b) => String(getProjectionEffectiveDate(a) || '').localeCompare(getProjectionEffectiveDate(b) || '')
+        || new Date(a.date || 0) - new Date(b.date || 0))
       .forEach(gestion => {
         if (gestion.type === 'ampliar_clases' && gestion.requestedStartPending === true) return;
+        const effectiveDate = getProjectionEffectiveDate(gestion);
+        if (gestion.type !== 'mantenimiento' && effectiveDate && effectiveDate > referenceDate) return;
         const studentInfo = getProjectedStudent(gestion);
         if (!studentInfo) {
           skippedPending.push({ id: gestion.id, type: gestion.type, reason: 'sin alumno asociado' });
@@ -4412,7 +4432,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
             skippedPending.push({ id: gestion.id, type: gestion.type, reason: 'servicio no identificado' });
             return;
           }
-          if (config.mode && getFixedStudentClasses(studentInfo.id, potentialClasses, nextMonthStartStr).length === 0) {
+          if (config.mode && getFixedStudentClasses(studentInfo.id, potentialClasses, referenceDate).length === 0) {
             skippedPending.push({ id: gestion.id, type: gestion.type, reason: 'Mitolocker requiere plaza de clases' });
             return;
           }
@@ -4436,7 +4456,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
             skippedPending.push({ id: gestion.id, type: gestion.type, reason: 'duración pendiente de decidir' });
             return;
           }
-          if (!doDateRangesOverlap(period.from, period.until, nextMonthStartStr, nextMonthEndStr)) return;
+          if (!period.from || period.from > referenceDate || !doDateRangesOverlap(period.from, period.until, monthStart, monthEnd)) return;
           potentialMaintenancePeriods.push({
             ...period,
             id: `bi-pending-${gestion.id}`,
@@ -4453,9 +4473,12 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
             (clase.students || []).some(studentEntry => studentEntry.id === studentInfo.id && studentEntry.isPaused === true)
           );
           potentialMaintenancePeriods.forEach(period => {
-            if (period.studentId !== studentInfo.id || !doDateRangesOverlap(period.from, period.until, nextMonthStartStr, nextMonthEndStr)) return;
-            period.status = 'cancelled';
-            period.biProjectedCancelled = true;
+            if (period.studentId !== studentInfo.id || !isMaintenancePeriodActiveForDate(period, effectiveDate)) return;
+            if (effectiveDate && period.from < effectiveDate) {
+              period.until = addDaysToLocalDateString(effectiveDate, -1);
+            } else {
+              period.status = 'cancelled';
+            }
             changed = true;
           });
           studentInfo.globalStatus = 'activo';
@@ -4467,9 +4490,6 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
           return;
         }
 
-        const effectiveDate = getProjectionEffectiveDate(gestion);
-        if (!shouldAffectNextMonth(effectiveDate)) return;
-
         if (gestion.type === 'baja_servicios') {
           Object.assign(studentInfo, serviceCancellationPatch(gestion, studentInfo));
           appliedPending.push({ id: gestion.id, type: gestion.type, studentId: studentInfo.id });
@@ -4478,7 +4498,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
         if (gestion.type === 'baja') {
           Object.assign(studentInfo, serviceCancellationPatch(gestion, studentInfo));
           const sourceClass = classById.get(String(gestion.sourceClassRefPath || gestion.sourceClassId || ''));
-          const totalBaja = isProjectedTotalBaja(gestion) || (!gestion.sourceClassId && !gestion.sourceClassLine);
+          const totalBaja = isProjectedTotalBaja(gestion) || (!gestion.sourceClassRefPath && !gestion.sourceClassId && !gestion.sourceClassLine);
           let changed = false;
           if (totalBaja) {
             potentialClasses.forEach(clase => {
@@ -4504,11 +4524,11 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
           }
           if (gestion.type === 'cambio_horario') {
             const sourceClass = classById.get(String(gestion.sourceClassRefPath || gestion.sourceClassId || ''));
-            if (gestion.sourceClassId && sourceClass) {
+            if ((gestion.sourceClassRefPath || gestion.sourceClassId) && sourceClass) {
               setStudentEntryEnd(sourceClass, studentInfo.id, effectiveDate);
-            } else if (!gestion.sourceClassId) {
+            } else if (!gestion.sourceClassRefPath && !gestion.sourceClassId) {
               potentialClasses.forEach(clase => {
-                if (clase.id !== targetClass.id && clase.subject === targetClass.subject) {
+                if (clase !== targetClass && clase.subject === targetClass.subject) {
                   setStudentEntryEnd(clase, studentInfo.id, effectiveDate);
                 }
               });
@@ -4536,7 +4556,12 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
         skippedPending
       }
     };
-  }, [recurringClassesOnly, students, maintenancePeriods, gestiones, nextMonthStartStr, nextMonthEndStr]);
+  };
+  const biProjectionInputs = useMemo(() => buildBiProjectionInputs(biProjectionDate),
+    [recurringClassesOnly, students, maintenancePeriods, gestiones, nextMonthStartStr, nextMonthEndStr, biProjectionDate]);
+  const biMonthEndInputs = useMemo(() => biProjectionDate === nextMonthEndStr ? biProjectionInputs
+    : buildBiProjectionInputs(nextMonthEndStr),
+  [biProjectionInputs, biProjectionDate, nextMonthEndStr]);
 
   const buildBusinessIntelligence = ({
     classesSnapshot = [],
@@ -4643,6 +4668,14 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       return Boolean(relocation.from && relocation.until && relocation.from <= referenceDate && relocation.until >= referenceDate);
     };
     const activeRelocations = temporaryRelocations.filter(isRelocationActiveForBI);
+    const classIdCounts = new Map();
+    classesSnapshot.forEach(clase => classIdCounts.set(String(clase.id), (classIdCounts.get(String(clase.id)) || 0) + 1));
+    const relocationMatchesClass = (relocation, side, clase) => {
+      const path = relocation[`${side}ClassRefPath`];
+      if (path) return path === clase.refPath;
+      const id = String(clase.id);
+      return String(relocation[`${side}ClassId`] || '') === id && classIdCounts.get(id) === 1;
+    };
 
     const mapStudentEntries = (clase, entries, relocationMode = '') => entries
       .map((studentEntry, index) => {
@@ -4685,13 +4718,13 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     );
     const getOperationalRowsForClass = clase => {
       const relocatedOutIds = new Set(activeRelocations
-        .filter(relocation => String(relocation.sourceClassId) === String(clase.id))
+        .filter(relocation => relocationMatchesClass(relocation, 'source', clase))
         .map(relocation => relocation.studentId));
       const baseEntries = (clase.students || [])
         .filter(isFixedClassStudent)
         .filter(studentEntry => !relocatedOutIds.has(studentEntry.id));
       const relocatedInEntries = activeRelocations
-        .filter(relocation => String(relocation.targetClassId) === String(clase.id))
+        .filter(relocation => relocationMatchesClass(relocation, 'target', clase))
         .filter(relocation => !baseEntries.some(studentEntry => studentEntry.id === relocation.studentId))
         .map(relocation => {
           const studentInfo = getStudentInfoForBI(relocation.studentId);
@@ -4801,7 +4834,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       const numImpagos = activeStudents.filter(student => student.status === 'impago').length;
       const numRecolocadosDentro = operationalRows.filter(student => student.isRelocatedIn && student.isActive).length;
       const activeRelocatedOutIds = new Set(activeRelocations
-        .filter(relocation => String(relocation.sourceClassId) === String(c.id))
+        .filter(relocation => relocationMatchesClass(relocation, 'source', c))
         .map(relocation => relocation.studentId));
       const numRecolocadosFuera = activeStudents.filter(student => activeRelocatedOutIds.has(student.id)).length;
       const isClassOperative = numAlumnosOperativos > 0;
@@ -5037,23 +5070,23 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     classesSnapshot: biProjectionInputs.confirmed.classes,
     studentsSnapshot: biProjectionInputs.confirmed.students,
     maintenanceSnapshot: biProjectionInputs.confirmed.maintenancePeriods,
-    referenceDate: nextMonthStartStr,
+    referenceDate: biProjectionDate,
     periodStart: nextMonthStartStr,
     periodEnd: nextMonthEndStr,
     mode: 'proyeccion_confirmada',
     projectionMeta: biProjectionInputs.meta
-  }), [biProjectionInputs, temporaryRelocations, temporaryClassChanges, settings, nextMonthStartStr, nextMonthEndStr, officialTeacherNameMap]);
+  }), [biProjectionInputs, temporaryRelocations, temporaryClassChanges, settings, nextMonthStartStr, nextMonthEndStr, biProjectionDate, officialTeacherNameMap]);
 
   const projectedBusinessIntelligence = useMemo(() => buildBusinessIntelligence({
     classesSnapshot: biProjectionInputs.potential.classes,
     studentsSnapshot: biProjectionInputs.potential.students,
     maintenanceSnapshot: biProjectionInputs.potential.maintenancePeriods,
-    referenceDate: nextMonthStartStr,
+    referenceDate: biProjectionDate,
     periodStart: nextMonthStartStr,
     periodEnd: nextMonthEndStr,
     mode: 'proyeccion_pendientes',
     projectionMeta: biProjectionInputs.meta
-  }), [biProjectionInputs, temporaryRelocations, temporaryClassChanges, settings, nextMonthStartStr, nextMonthEndStr, officialTeacherNameMap]);
+  }), [biProjectionInputs, temporaryRelocations, temporaryClassChanges, settings, nextMonthStartStr, nextMonthEndStr, biProjectionDate, officialTeacherNameMap]);
 
   const currentMonthAvoidedCompanyCost = useMemo(() => {
     const month = String(currentMonthStartStr || '').slice(0, 7);
@@ -9545,6 +9578,7 @@ Coordinación Los Mitos.`
       `Generado: ${dateLabel}`,
       `Vista: ${biProjectionMode === 'proyeccion' ? 'PROYECCIÓN DEL MES SIGUIENTE · escenario con solicitudes pendientes' : biProjectionMode === 'historico' ? `HISTÓRICO · ${selectedBiHistoryMonth || biPeriodLabel}` : 'ACTUAL'}`,
       `Periodo de referencia: ${formatDateSpanish(businessIntelligence.periodStart)} - ${formatDateSpanish(businessIntelligence.periodEnd)}`,
+      ...(biProjectionMode === 'proyeccion' ? [`Situación al ${formatDateSpanish(biProjectionDate)}. Importes mensuales estimados con las plazas activas en esa fecha.`] : []),
       '',
       'RESUMEN GLOBAL',
       `Ingresos por clases activas: ${money(businessIntelligence.totalIngresosClases)} (${businessIntelligence.totalMatriculasActivas || 0} matrículas/cuotas activas)`,
@@ -11469,8 +11503,8 @@ Coordinación Los Mitos.`
     return [...baseStudents, ...relocatedInStudents];
   };
 
-  const buildArchitectStudentPlanningRow = (studentEntry = {}, clase = {}, projected = false, referenceDate = todayStr, extra = {}) => {
-    const studentInfo = students.find(student => student.id === studentEntry.id) || {};
+  const buildArchitectStudentPlanningRow = (studentEntry = {}, clase = {}, projected = false, referenceDate = todayStr, extra = {}, sourceStudent, maintenanceSnapshot) => {
+    const studentInfo = sourceStudent || students.find(student => student.id === studentEntry.id) || {};
     const projectedStatus = projected
       ? (studentEntry.projectedGlobalStatus || studentInfo?.globalStatus || 'activo')
       : (studentInfo?.globalStatus || 'activo');
@@ -11480,9 +11514,12 @@ Coordinación Los Mitos.`
     const isPendingStart = isPendingClassStartEntry(studentEntry);
     const isFutureStart = !isPendingStart && Boolean(startDate && startDate > referenceDate);
     const projectedMaintenanceActive = projected && isProjectedMaintenanceActiveForArchitectDate(studentEntry, referenceDate);
+    const maintenance = maintenanceSnapshot?.find(period => period.studentId === studentEntry.id
+      && !['cancelled', 'cancelada', 'finalizada', 'expired'].includes(String(period.status || '').toLowerCase())
+      && period.from && period.until && period.from <= referenceDate && period.until >= referenceDate);
     const isMaintenance = !isPendingStart && projectedStatus !== 'baja' && !isPastEnd && (
       projectedMaintenanceActive ||
-      isStudentInMaintenance(studentEntry.id, referenceDate)
+      (maintenanceSnapshot ? Boolean(maintenance) : isStudentInMaintenance(studentEntry.id, referenceDate))
     );
     const isRelocated = Boolean(studentEntry.isTemporaryRelocation || studentEntry.temporaryRelocationId);
     const displayName = studentEntry.name || studentEntry.studentName || studentInfo?.alias || studentInfo?.name || 'Alumno';
@@ -11498,6 +11535,7 @@ Coordinación Los Mitos.`
       isFutureStart,
       isRelocated,
       relocationLabel: studentEntry.relocationLabel || '',
+      maintenance,
       startDate,
       endDate,
       isPastEnd,
@@ -11589,6 +11627,8 @@ Coordinación Los Mitos.`
   ].map(value => String(value || '').trim()).filter(Boolean);
 
   const doesAbsenceGestionMatchClass = (gestion = {}, clase = {}) => {
+    const refPath = gestion.requestedClassRefPath || gestion.classRefPath || gestion.sourceClassRefPath || gestion.originClassRefPath;
+    if (refPath) return refPath === clase.refPath;
     const classIds = getGestionClassReferenceIds(gestion);
     if (classIds.length > 0) return classIds.includes(String(clase.id || ''));
 
@@ -11631,40 +11671,58 @@ Coordinación Los Mitos.`
     }) || null;
   };
 
-  const getClassStudentModalData = (clase, projected = false, referenceDateOverride = '') => {
+  const isClassRecovery = entry => entry.isRecovery === true || entry.type === 'recovery' || entry.status === 'recovery';
+  const classRecoveriesOnDate = (clase, referenceDate) => (clase.students || []).filter(
+    entry => isClassRecovery(entry) && entry.recoveryDate === referenceDate
+  );
+  const matchesRelocationClass = (relocation, side, clase) => {
+    const path = relocation[`${side}ClassRefPath`];
+    if (path) return path === clase.refPath;
+    return String(relocation[`${side}ClassId`] || '') === String(clase.id || '')
+      && recurringClassesOnly.filter(item => String(item.id) === String(clase.id)).length === 1;
+  };
+  const getClassStudentModalData = (clase, projected = false, referenceDateOverride = '', {
+    studentSnapshot = students, maintenanceSnapshot = maintenancePeriods, showRecentExits = true
+  } = {}) => {
     const referenceDate = getArchitectReferenceDate(projected, referenceDateOverride);
+    const studentById = new Map(studentSnapshot.map(student => [student.id, student]));
+    const rowFor = (entry, extra) => buildArchitectStudentPlanningRow(entry, clase, projected, referenceDate,
+      extra, studentById.get(entry.id) || {}, maintenanceSnapshot);
     const activeRelocations = temporaryRelocations.filter(rel => isTemporaryRelocationActiveForDate(rel, referenceDate));
     const relocatedOutByStudentId = new Map(
       activeRelocations
-        .filter(rel => rel.sourceClassId === clase.id)
+        .filter(rel => matchesRelocationClass(rel, 'source', clase))
         .map(rel => [rel.studentId, rel])
     );
 
     const baseStudents = (clase.students || [])
-      .filter(isArchitectPlanningStudent)
+      .filter(studentEntry => isArchitectPlanningStudent(studentEntry)
+        || (isPunctualClass(clase) && !studentEntry.isRecovery && studentEntry.type !== 'recovery' && studentEntry.status !== 'recovery'))
       .filter(studentEntry => {
-        const studentInfo = students.find(student => student.id === studentEntry.id) || {};
-        return !hasStudentClassEndedBeforeDate(studentEntry, studentInfo, referenceDate);
+        const studentInfo = studentById.get(studentEntry.id);
+        const end = getStudentClassEndDate(studentEntry, studentInfo);
+        return !end || end >= referenceDate
+          || (showRecentExits && addDaysToLocalDateString(end, 1) >= getMonthStartStringFromDate(referenceDate));
       })
       .map(studentEntry => {
         const relocationOut = relocatedOutByStudentId.get(studentEntry.id) || null;
         const absenceGestion = getStudentAbsenceGestionForClassDate(studentEntry.id, clase, referenceDate);
-        return buildArchitectStudentPlanningRow(studentEntry, clase, projected, referenceDate, {
+        return rowFor(studentEntry, {
           isRelocatedOut: Boolean(relocationOut),
           relocationOutLabel: relocationOut
             ? `Fuera temporalmente · ${formatDateSpanish(relocationOut.from)} - ${formatDateSpanish(relocationOut.until)}`
             : '',
           relocationOutTargetLine: relocationOut?.targetClassLine || '',
-          absenceAnnounced: Boolean(absenceGestion),
+          absenceAnnounced: Boolean(absenceGestion || String(clase.exceptions?.[referenceDate]?.[studentEntry.id] || '').startsWith('notified')),
           absenceGestionId: absenceGestion?.id || ''
         });
       });
 
     const relocatedInStudents = activeRelocations
-      .filter(rel => rel.targetClassId === clase.id)
-      .filter(rel => !baseStudents.some(student => student.id === rel.studentId && !student.isRelocatedOut))
+      .filter(rel => matchesRelocationClass(rel, 'target', clase))
+      .filter(rel => !baseStudents.some(student => student.id === rel.studentId && !student.isPastEnd && !student.isRelocatedOut))
       .map(rel => {
-        const studentInfo = students.find(student => student.id === rel.studentId) || {};
+        const studentInfo = studentById.get(rel.studentId) || {};
         const displayName = studentInfo?.useAlias && studentInfo?.alias
           ? studentInfo.alias
           : (studentInfo?.name || rel.studentName || 'Alumno');
@@ -11683,7 +11741,7 @@ Coordinación Los Mitos.`
           sourceClassLine: rel.sourceClassLine || ''
         };
         const absenceGestion = getStudentAbsenceGestionForClassDate(rel.studentId, clase, referenceDate);
-        return buildArchitectStudentPlanningRow(studentEntry, clase, projected, referenceDate, {
+        return rowFor(studentEntry, {
           isRelocatedOut: false,
           relocationOutLabel: '',
           relocationOutTargetLine: '',
@@ -11692,8 +11750,14 @@ Coordinación Los Mitos.`
         });
       });
 
-    return [...baseStudents, ...relocatedInStudents]
-      .filter(student => student.status !== 'baja' || !student.isPastEnd)
+    const recoveries = [...new Map(classRecoveriesOnDate(clase, referenceDate).map(entry => [entry.id, entry])).values()]
+      .map(entry => rowFor(entry, {
+        isRecovery: true,
+        absenceAnnounced: String(clase.exceptions?.[referenceDate]?.[entry.id] || '').startsWith('notified'),
+      }));
+
+    return [...baseStudents, ...relocatedInStudents, ...recoveries]
+      .filter(student => student.status !== 'baja' || (student.isPastEnd && !student.isRecovery))
       .sort((a, b) => a.displayName.localeCompare(b.displayName, 'es'));
   };
 
@@ -11917,8 +11981,16 @@ Coordinación Los Mitos.`
     return allClasses.filter(c => isPunctualClass(c) && c.date === selectedDate && isOperationalClass(c, todayStr));
   }, [allClasses, archDate, todayStr]);
 
+  const architectDateProjection = useMemo(() => {
+    if (activeTab !== 'classes' || classesViewMode !== 'salas' || archProjectionMode !== 'proyeccion') return null;
+    const referenceDate = archDate || todayStr;
+    const monthStart = getMonthStartStringFromDate(referenceDate);
+    const monthEnd = addDaysToLocalDateString(getNextMonthStartString(referenceDate), -1);
+    return buildBiProjectionInputs(referenceDate, monthStart, monthEnd);
+  }, [activeTab, classesViewMode, archProjectionMode, archDate, todayStr, recurringClassesOnly, students, maintenancePeriods, gestiones, nextMonthStartStr]);
+
   const architectClasses = useMemo(() => {
-    const baseClasses = archProjectionMode === 'proyeccion' ? projectedPlanningClasses : recurringClassesOnly;
+    const baseClasses = architectDateProjection?.potential.classes || recurringClassesOnly;
     const effectiveDate = archDate || todayStr;
     const byPath = new Map((baseClasses || []).map(clase => {
       const effectiveClass = isPunctualClass(clase) ? clase : getEffectiveClassForDate(clase, effectiveDate);
@@ -11930,7 +12002,7 @@ Coordinación Los Mitos.`
     });
 
     return [...byPath.values()];
-  }, [archProjectionMode, projectedPlanningClasses, recurringClassesOnly, punctualClassesForArchitectDate, temporaryClassChanges, archDate, todayStr, officialTeacherNameMap]);
+  }, [architectDateProjection, recurringClassesOnly, punctualClassesForArchitectDate, temporaryClassChanges, archDate, todayStr, officialTeacherNameMap]);
 
   const architectScheduleHours = useMemo(() => {
     const selectedDate = archDate || todayStr;
@@ -14607,9 +14679,19 @@ ${startDateWarning}
     const [privateOpeningSelected, setPrivateOpeningSelected] = useState(false);
     const [saving, setSaving] = useState(false);
     const maxCap = parseInt(c.capacity, 10) || 0;
-    const planningStudents = getClassStudentModalData(c, isArchitectProjection, archDate || todayStr);
-    const currentCount = planningStudents.length;
-    const activeCount = planningStudents.filter(student => student.isActive).length;
+    const isProjectedRoster = activeTab === 'classes' && classesViewMode === 'salas' && isArchitectProjection;
+    const rosterDate = isPunctualClass(c) ? c.date || c.specificDate || todayStr
+      : activeTab === 'classes' ? (classesViewMode === 'salas' ? archDate : classesReferenceDate) || todayStr : todayStr;
+    const rosterProjection = isProjectedRoster ? architectDateProjection?.potential : null;
+    const rosterClass = rosterProjection?.classes.find(item => c.refPath && item.refPath === c.refPath) || c;
+    const rosterSchedule = isPunctualClass(c) ? c : getEffectiveClassForDate(c, rosterDate);
+    const planningStudents = getClassStudentModalData(rosterClass, isProjectedRoster, rosterDate, {
+      studentSnapshot: rosterProjection?.students,
+      maintenanceSnapshot: rosterProjection?.maintenancePeriods
+    });
+    const currentCount = getCommercialCommittedSeatCount(c);
+    const activeCount = planningStudents.filter(student => student.isActive && !student.isRecovery).length;
+    const recoveryCount = planningStudents.filter(student => student.isRecovery && student.isActive).length;
     const maintenanceCount = planningStudents.filter(student => student.isMaintenance).length;
     const pendingStartCount = planningStudents.filter(student => student.isPendingStart).length;
     const futureStartCount = planningStudents.filter(student => student.isFutureStart).length;
@@ -14953,11 +15035,13 @@ ${startDateWarning}
             <BookOpen className="w-8 h-8 text-indigo-600"/>
             <div>
               <h2 className="text-xl font-black uppercase tracking-tight">Gestión de Clase</h2>
-              <p className="text-xs font-bold text-zinc-500 uppercase tracking-widest">{c.subject} • {c.teacher} • {getDayName(c.dayOfWeek)} {c.time}h</p>
+              <p className="text-xs font-bold text-zinc-500 uppercase tracking-widest">{rosterSchedule.subject} · {rosterSchedule.teacher} · {getDayName(rosterSchedule.dayOfWeek)} {rosterSchedule.time}h</p>
+              <p className="mt-1 text-xs font-medium text-slate-600">{formatDateSpanish(rosterDate)}{isProjectedRoster ? ' · Proyección' : ''}</p>
             </div>
           </div>
           <div className="mb-4 flex flex-col sm:flex-row gap-2 shrink-0">
             <button type="button" onClick={() => openEditClassModal(c)} className="flex-1 bg-amber-100 text-amber-800 hover:bg-amber-200 px-4 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2"><Pencil className="w-4 h-4"/> Editar clase</button>
+            {c.refPath && <div className="self-end sm:self-auto"><ClassInternalNotes key={c.refPath} db={db} classPath={c.refPath} /></div>}
             {visibleTemporaryChanges.length > 0 && <span className="flex-1 bg-violet-50 border border-violet-100 text-violet-800 px-4 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2"><Clock className="w-4 h-4"/> {visibleTemporaryChanges.length} cambio(s) temporal(es)</span>}
           </div>
           {visibleTemporaryChanges.map(change => (
@@ -15059,7 +15143,7 @@ ${startDateWarning}
           </div>
           <div className="pr-1 sm:pr-2 space-y-3">
             <h3 className="text-xs font-black uppercase tracking-widest text-zinc-400 mb-2">
-              Alumnos Matriculados ({currentCount}/{c.capacity}) · Activos: {activeCount}
+              Alumnos del {formatDateSpanish(rosterDate)} · {activeCount} activos{recoveryCount ? ` · ${recoveryCount} en recuperación` : ''}
               {(maintenanceCount > 0 || pendingStartCount > 0 || futureStartCount > 0 || relocatedInCount > 0 || relocatedOutCount > 0 || absenceCount > 0) && (
                 <span className="block mt-1 text-[10px] text-zinc-500">
                   {maintenanceCount > 0 ? `${maintenanceCount} en mantenimiento` : ''}
@@ -15086,9 +15170,10 @@ ${startDateWarning}
                   s.isPendingStart ? { label: 'Inicio pendiente', className: 'bg-amber-50 text-amber-800 border-amber-200' } : null,
                   s.status === 'impago' ? { label: 'Impago', className: 'bg-red-50 text-red-700 border-red-100' } : null,
                   s.status === 'baja' ? { label: 'Baja', className: 'bg-zinc-100 text-zinc-500 border-zinc-200' } : null,
+                  s.isRecovery ? { label: 'Recuperación confirmada', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' } : null,
                   s.isMaintenance ? { label: 'Mantenimiento', className: 'bg-sky-50 text-sky-700 border-sky-100' } : null,
                   s.isFutureStart ? { label: `Inicio: ${formatDateSpanish(s.startDate)}`, className: 'bg-emerald-50 text-emerald-700 border-emerald-100' } : null,
-                  s.endDate ? { label: `Fin: ${formatDateSpanish(s.endDate)}`, className: 'bg-orange-50 text-orange-700 border-orange-100' } : null,
+                  s.endDate && !s.isRecovery ? { label: `${s.isPastEnd ? 'Baja desde' : 'Baja prevista el'} ${formatDateSpanish(addDaysToLocalDateString(s.endDate, 1))}`, className: 'bg-orange-50 text-orange-700 border-orange-100' } : null,
                   s.isRelocatedOut ? { label: 'Fuera temporalmente', className: 'bg-violet-50 text-violet-700 border-violet-100' } : null,
                   s.isRelocated ? { label: 'Recolocado temporalmente aquí', className: 'bg-indigo-50 text-indigo-700 border-indigo-100' } : null,
                   s.absenceAnnounced ? { label: 'Ausencia anunciada', className: 'bg-amber-50 text-amber-700 border-amber-100' } : null
@@ -15098,10 +15183,11 @@ ${startDateWarning}
                   s.isRelocatedOut && s.relocationOutTargetLine ? `Destino temporal: ${s.relocationOutTargetLine}` : '',
                   s.isRelocated && s.sourceClassLine ? `Origen formal: ${s.sourceClassLine}` : '',
                   s.relocationLabel && s.isRelocated ? s.relocationLabel : '',
+                  s.maintenance ? `Mantenimiento del ${formatDateSpanish(s.maintenance.from)} al ${formatDateSpanish(s.maintenance.until)}` : '',
                   s.relocationOutLabel || ''
                 ].filter(Boolean);
                 return (
-                  <div key={`${s.id}-${s.isRelocated ? 'reloc-in' : s.isRelocatedOut ? 'reloc-out' : 'base'}`} className={`flex items-center justify-between p-3 bg-white border shadow-sm rounded-xl hover:border-indigo-200 transition-colors ${s.isActive && !s.absenceAnnounced ? 'border-zinc-200' : 'border-dashed border-zinc-300 opacity-85'}`}>
+                  <div key={`${s.id}-${s.isRecovery ? 'recovery' : s.isRelocated ? 'reloc-in' : s.isRelocatedOut ? 'reloc-out' : 'base'}-${s.startDate}`} className={`flex items-center justify-between p-3 bg-white border shadow-sm rounded-xl hover:border-indigo-200 transition-colors ${s.isActive && !s.absenceAnnounced ? 'border-zinc-200' : 'border-dashed border-zinc-300 opacity-85'}`}>
                     <div className="min-w-0 pr-3">
                       <p className={`font-bold text-sm ${mutedStudent ? 'text-zinc-500' : 'text-slate-800'}`}>{s.displayName}</p>
                       <p className="text-[10px] text-zinc-400 font-bold uppercase tracking-widest">{s.email || 'Sin email'}</p>
@@ -15120,7 +15206,7 @@ ${startDateWarning}
                         </div>
                       )}
                     </div>
-                    {!s.isRelocated && (
+                    {!isProjectedRoster && !s.isRelocated && !s.isRecovery && !s.isPastEnd && (
                       <div className="flex items-center gap-2 shrink-0">
                         {s.isPendingStart && (
                           <button type="button" onClick={() => confirmPendingStudentStart(s)} disabled={saving} className="px-3 py-2 bg-amber-100 text-amber-800 hover:bg-amber-600 hover:text-white rounded-lg text-[9px] font-black uppercase tracking-widest transition-colors disabled:opacity-50" title="Asignar fecha y activar al alumno">
@@ -15141,6 +15227,28 @@ ${startDateWarning}
       </div>
     );
   };
+
+  const biClassKey = clase => clase.refPath || String(clase.id);
+  const biMovementsByClass = useMemo(() => {
+    if (activeTab !== 'informes' || biProjectionMode !== 'proyeccion' || informeSubTab !== 'semaforo') return new Map();
+    const { classes, students: projectedStudents, maintenancePeriods: projectedMaintenance } = biMonthEndInputs.potential;
+    const studentById = new Map(projectedStudents.map(student => [student.id, student]));
+    return new Map(classes.map(clase => [biClassKey(clase), classRosterMovements((clase.students || []).filter(isFixedClassStudent), {
+      start: nextMonthStartStr, end: nextMonthEndStr, studentById,
+      startFor: getStudentClassStartDate, endFor: getStudentClassEndDate, dayAfter: date => addDaysToLocalDateString(date, 1),
+      maintenancePeriods: projectedMaintenance,
+    })]));
+  }, [activeTab, biProjectionMode, informeSubTab, biMonthEndInputs, nextMonthStartStr, nextMonthEndStr]);
+
+  const biIsProjected = biProjectionMode === 'proyeccion';
+  const biDetailRow = biDetailClassKey && businessIntelligence.clasesRentabilidad.find(clase => biClassKey(clase) === biDetailClassKey);
+  const biDetailSource = biIsProjected ? biProjectionInputs.potential : { classes: recurringClassesOnly, students, maintenancePeriods };
+  const biDetailClass = biDetailRow && biDetailSource.classes.find(clase => biClassKey(clase) === biDetailClassKey);
+  const biDetailRoster = biDetailClass ? getClassStudentModalData(biDetailClass, biIsProjected,
+    biIsProjected ? biProjectionDate : todayStr,
+    { studentSnapshot: biDetailSource.students, maintenanceSnapshot: biDetailSource.maintenancePeriods })
+    .filter(student => !student.isRecovery) : [];
+  const biDetailMovements = biMovementsByClass.get(biDetailClassKey) || [];
 
   const startupLoadErrorEntries = Object.entries(startupLoadErrors);
   const activeDeferredDataKeys = ADMIN_TAB_DEFERRED_DATA_KEYS[activeTab] || [];
@@ -15606,6 +15714,12 @@ ${startDateWarning}
                   <button type="button" disabled={biMonthlySnapshots.length === 0} onClick={() => { const month = selectedBiHistoryMonth || biMonthlySnapshots[0]?.month || biMonthlySnapshots[0]?.id || ''; setSelectedBiHistoryMonth(month); setBiProjectionMode('historico'); }} className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all disabled:opacity-40 ${biProjectionMode === 'historico' ? 'bg-sky-700 text-white shadow-sm' : 'text-zinc-500'}`}>Histórico</button>
                 </div>
                 {biProjectionMode === 'historico' && <select value={selectedBiHistoryMonth} onChange={event => setSelectedBiHistoryMonth(event.target.value)} className="bg-white border border-zinc-200 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest"><option value="">Selecciona mes…</option>{biMonthlySnapshots.map(snapshot => <option key={snapshot.id} value={snapshot.month || snapshot.id}>{new Date(`${snapshot.month || snapshot.id}-01T12:00:00`).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' })}</option>)}</select>}
+                {biProjectionMode === 'proyeccion' && <label className="flex items-center justify-between gap-2 text-xs font-bold text-slate-700">
+                  Proyectar al
+                  <input type="date" min={nextMonthStartStr} max={nextMonthEndStr} value={biProjectionDate}
+                    onChange={event => setBiProjectionDateChoice(event.target.value)}
+                    className="rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm" />
+                </label>}
                 <button onClick={handleDownloadBIReport} className="w-full sm:w-auto bg-slate-900 hover:bg-black text-white px-5 py-3 rounded-xl font-black uppercase text-[10px] tracking-widest shadow-md flex items-center justify-center gap-2 transition-colors">
                   <FileText className="w-4 h-4"/> Generar informe
                 </button>
@@ -15618,11 +15732,14 @@ ${startDateWarning}
                   <p className={`text-[10px] font-black uppercase tracking-widest ${biProjectionMode === 'proyeccion' ? 'text-violet-700' : 'text-sky-700'}`}>{biProjectionMode === 'proyeccion' ? 'Escenario potencial' : biProjectionMode === 'historico' ? 'Foto mensual guardada' : 'Situación actual'} · {biPeriodLabel}</p>
                   <p className="text-sm font-bold text-slate-700 mt-1">
                     {biProjectionMode === 'proyeccion'
-                      ? `Foto prevista al ${formatDateSpanish(nextMonthStartStr)} incorporando ${biProjectionInputs.meta.appliedPending.length} solicitud(es) pendiente(s) de la Bandeja.`
+                      ? `Situación al ${formatDateSpanish(biProjectionDate)} · ${biProjectionInputs.meta.appliedPending.length} solicitud(es) pendiente(s) incluidas.`
                       : biProjectionMode === 'historico'
                         ? `Informe mensual conservado desde la activación de esta función. No se reconstruyen meses anteriores.`
                         : `Foto operativa al ${formatDateSpanish(todayStr)}. Las solicitudes todavía pendientes no alteran esta vista.`}
                   </p>
+                  {biProjectionMode === 'proyeccion' && <p className="text-[11px] font-semibold text-zinc-600 mt-1">
+                    Los importes mensuales se estiman con las plazas activas en la fecha elegida.
+                  </p>}
                   <p className="text-[11px] font-semibold text-zinc-500 mt-1">Las recolocaciones conservan cuota y plaza en origen. Los cambios temporales logísticos no cambian las cifras; un profesor sustituto sí recibe el coste de sus sesiones.</p>
                 </div>
                 {biProjectionMode === 'proyeccion' && (
@@ -15835,15 +15952,19 @@ ${startDateWarning}
                       </tr>
                     </thead>
                     <tbody className="text-sm font-medium text-slate-700">
-                      {businessIntelligence.clasesRentabilidad.filter(c => c.isClassOperative).map(c => {
+                      {businessIntelligence.clasesRentabilidad.filter(c => c.isClassOperative || biMovementsByClass.get(biClassKey(c))?.length).map(c => {
                         const isGreen = c.beneficio > 50;
                         const isYellow = c.beneficio > 0 && c.beneficio <= 50;
                         
                         return (
-                          <tr key={c.id} className="border-b border-zinc-100 hover:bg-zinc-50 transition-colors">
+                          <tr key={biClassKey(c)} className="border-b border-zinc-100 hover:bg-zinc-50 transition-colors">
                             <td className="p-4">
-                              <div className="font-black text-slate-900 uppercase">{c.subject}</div>
+                              {biProjectionMode !== 'historico' ? <button type="button" onClick={() => setBiDetailClassKey(biClassKey(c))}
+                                className="text-left font-black text-indigo-800 underline underline-offset-2 hover:text-indigo-950">
+                                {c.subject}
+                              </button> : <div className="font-black text-slate-900 uppercase">{c.subject}</div>}
                               <div className="text-[10px] text-zinc-500 font-bold uppercase mt-0.5">Prof: {c.teacher}</div>
+                              {!c.isClassOperative && <div className="text-xs font-bold text-slate-600 mt-1">Sin sesión en esta fecha</div>}
                               {c.teacherCostShares?.some(share => share.isSubstitute) && <div className="text-[9px] text-violet-600 font-bold uppercase mt-1">Coste repartido: {c.teacherCostShares.map(share => share.teacher).join(' / ')}</div>}
                             </td>
                             <td className="p-4">
@@ -16499,6 +16620,13 @@ ${startDateWarning}
           </div>
         )}
 
+        {activeTab === 'informes' && biProjectionMode !== 'historico' && biDetailClass && <ClassProjectionDetail
+          row={biDetailRow} classLabel={formatClassLine(getEffectiveClassForDate(biDetailClass, biIsProjected ? biProjectionDate : todayStr))}
+          referenceDate={biIsProjected ? biProjectionDate : todayStr}
+          students={biDetailRoster} movements={biDetailMovements}
+          formatDate={formatDateSpanish} dayAfter={date => addDaysToLocalDateString(date, 1)}
+          onClose={() => setBiDetailClassKey('')} />}
+
         {/* --- 4. CLASES GLOBALES (VISTA PROFESOR Y ARQUITECTO) --- */}
         {activeTab === 'classes' && (
           <div className="space-y-6 animate-in fade-in">
@@ -16614,7 +16742,7 @@ ${startDateWarning}
                         <p className="text-sm font-black uppercase tracking-widest">Simulación proyectada por fecha</p>
                         <p className="text-xs font-bold text-zinc-400 mt-1">Cuadrante del {architectReferenceLabel} + bajas, mantenimientos temporales, fines anticipados, cambios y ampliaciones pendientes de la bandeja. No modifica Firebase.</p>
                       </div>
-                      <span className="bg-white text-black px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest w-max">{pendingGestiones.filter(g => PROJECTABLE_GESTION_TYPES.has(g.type)).length} trámite(s) aplicados</span>
+                      <span className="bg-white text-black px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest w-max">{architectDateProjection?.meta.appliedPending.length || 0} trámite(s) aplicados</span>
                     </div>
                   )}
 
@@ -16665,7 +16793,15 @@ ${startDateWarning}
                                              {classesInSlot.length > 0 ? (
                                                 classesInSlot.map(c => {
                                                    const realClass = recurringClassesOnly.find(real => real.refPath && real.refPath === c.refPath) || c;
-                                                   const planningStudents = getClassStudentPlanningData(c, isArchitectProjection, archDate || todayStr);
+                                                   const projection = architectDateProjection?.potential;
+                                                   const planningStudents = projection
+                                                      ? getClassStudentModalData(c, true, archDate || todayStr, {
+                                                         studentSnapshot: projection.students,
+                                                         maintenanceSnapshot: projection.maintenancePeriods,
+                                                         showRecentExits: false
+                                                      }).filter(student => !student.isRecovery)
+                                                      : getClassStudentPlanningData(c, false, archDate || todayStr);
+                                                   const recoveries = classRecoveriesOnDate(realClass, archDate || todayStr);
                                                    const activeStudents = planningStudents.filter(student => student.isActive);
                                                    const fixedActiveStudents = activeStudents
                                                       .map(student => student.displayName)
@@ -16744,6 +16880,9 @@ ${startDateWarning}
                                                                Activos {activeCapacityLabel}{maintenanceCount > 0 ? ` · ${maintenanceCount} mant.` : ''}{pendingStartCount > 0 ? ` · ${pendingStartCount} inicio pendiente` : ''}{futureStartCount > 0 ? ` · ${futureStartCount} futuro` : ''}{relocatedCount > 0 ? ` · ${relocatedCount} recol. aquí` : ''}{relocatedOutCount > 0 ? ` · ${relocatedOutCount} recol. fuera` : ''}
                                                             </div>
                                                          )}
+                                                         {recoveries.length > 0 && <div className="mt-1 text-[9px] font-bold" style={mutedTextStyle}>
+                                                           Recuperaciones: {recoveries.map(entry => entry.name || entry.studentName || 'Alumno').join(', ')}
+                                                         </div>}
 
                                                          {c.temporaryClassChange && c.officialSchedule && (
                                                            <div className="mt-2 pt-2 border-t text-[8px] font-bold leading-snug normal-case tracking-normal" style={{ ...dividerStyle, color: isHibernatedCard ? '#6d28d9' : 'rgba(255,255,255,.78)' }}>
@@ -16821,7 +16960,8 @@ ${startDateWarning}
                         {isExpanded && (
                           <div className="admin-global-class-grid p-4 border-t grid gap-4">
                             {classes.map(c => {
-                              const classReferenceDate = isPunctualClass(c) && c.date ? c.date : todayStr;
+                              const classReferenceDate = isPunctualClass(c) && c.date ? c.date : classesReferenceDate || todayStr;
+                              const recoveries = classRecoveriesOnDate(c, classReferenceDate);
                               const planningStudents = getClassStudentPlanningData(c, false, classReferenceDate)
                                 .filter(student => student.status !== 'baja' && !student.isPastEnd)
                                 .sort((a, b) => a.displayName.localeCompare(b.displayName, 'es'));
@@ -16875,7 +17015,7 @@ ${startDateWarning}
 
                                   {isHibernated ? (
                                     <div className="mt-2 pt-2 border-t text-[9px] font-bold leading-snug normal-case tracking-normal text-slate-500" style={{ borderColor: 'rgba(100,116,139,.25)' }}>
-                                      No hay alumnos activos operando esta clase hoy.
+                                      Sin alumnos activos en la fecha elegida.
                                     </div>
                                   ) : visibleStudentNames.length > 0 && (
                                     <div className="mt-2 pt-2 border-t text-[9px] font-bold leading-snug normal-case tracking-normal" style={{ borderColor: teacherTheme.border, color: teacherTheme.text }}>
@@ -16883,6 +17023,9 @@ ${startDateWarning}
                                     </div>
                                   )}
 
+                                  {recoveries.length > 0 && <p className="mt-2 text-xs font-bold text-slate-700">
+                                    Recuperaciones: {recoveries.map(entry => entry.name || entry.studentName || 'Alumno').join(', ')}
+                                  </p>}
                                   <div className="flex gap-2 mt-3">
                                     <button onClick={() => setViewClassModal(c)} className="flex-1 p-1 bg-zinc-100 text-[10px] font-black uppercase rounded"><Users className="w-3 h-3 inline"/> Alumnos</button>
                                     <button onClick={() => openEditClassModal(c)} className="flex-1 p-1 bg-amber-100 text-amber-700 text-[10px] font-black uppercase rounded"><Pencil className="w-3 h-3 inline"/> Editar</button>
@@ -16920,7 +17063,7 @@ ${startDateWarning}
                 ) : (
                   <div className="admin-global-class-grid grid gap-4">
                     {hibernatedClasses.map(c => {
-                      const planningStudents = getClassStudentPlanningData(c, false);
+                      const planningStudents = getClassStudentPlanningData(c, false, classesReferenceDate || todayStr);
                       const totalEnLista = planningStudents.length;
                       const maintenanceC = planningStudents.filter(student => student.isMaintenance).length;
                       const futureStartC = planningStudents.filter(student => student.isFutureStart).length;

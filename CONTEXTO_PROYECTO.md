@@ -278,4 +278,14 @@ Preparado en la rama local `codex/bitacora-ocupacion-20261215` sobre `4047c3e`. 
 
 Administración muestra la ocupación actual de grupos por profesor en Actividad y faltas, independiente del periodo de los registros de actividad. Suma el alumnado fijo activo y la capacidad de los turnos recurrentes operativos con dos plazas o más. Incluye los grupos completos y los grupos que actualmente tienen un solo alumno. Las clases individuales, hibernadas y sin capacidad definida quedan fuera. El coste empresarial evitado conserva la exclusión existente de Paco.
 
-Pasaron la compilación, 296 pruebas de aplicación y 59 del emulador de Firestore. Se verificó el guardado del formato por el profesorado autorizado, su rechazo fuera de ese permiso y la lectura en el portal sin migración de las notas existentes. La rama y el ajuste de reglas están pendientes de publicación.
+Pasaron la compilación, 296 pruebas de aplicación y 59 del emulador de Firestore. Se verificó el guardado del formato por el profesorado autorizado, su rechazo fuera de ese permiso y la lectura en el portal sin migración de las notas existentes.
+
+El 15 de diciembre se verificó la publicación de las reglas `b8f56870-272c-4c5e-9bb6-ce6fc34e4229` en Firestore, tras guardar una copia de la versión anterior. El [PR 18](https://github.com/escuelalosmitos/vitejs-vite-552mtz9a/pull/18) entró en `main` como `426a65e54763b5870194d78ae8ae9551bdb1862e`, con el mismo árbol que se probó. Vercel confirmó el despliegue. El dominio sirvió la nueva interfaz y el archivo del editor. La prueba de producción confirmó que las plazas públicas siguen accesibles y que las rutas privadas de configuración y seguimiento exigen autorización.
+
+## Proyección de BI, detalle de clases y panel docente — 16 de diciembre de 2026
+
+Cambios preparados en local, pendientes de publicar. Todo el BI y su informe descargable comparten una fecha de referencia dentro del mes siguiente. El valor inicial es el último día del mes. Los importes son estimaciones mensuales según las cuotas activas en esa fecha. El Semáforo abre la ficha de detalle por ruta de clase y muestra los movimientos del mes en la proyección, con su estado confirmado o pendiente.
+
+Clases Globales consulta las recuperaciones confirmadas de la fecha elegida y las presenta separadas de las plazas fijas. El detalle también muestra fechas de incorporación y baja, mantenimiento, recolocaciones y avisos de ausencia. La vista por salas aplica la simulación hasta el día elegido.
+
+El panel docente tiene una cabecera compacta y permite ver las tareas de la clase por tarea o por alumno. Desde la vista individual se puede pasar una tarea a Repaso o devolverla a Pendientes. Las conseguidas empiezan plegadas. Las anotaciones internas de clase se abren desde un icono y se guardan en `privateNotes/internal` bajo la clase. Las reglas permiten acceder a Administración y al profesorado autorizado para la clase.

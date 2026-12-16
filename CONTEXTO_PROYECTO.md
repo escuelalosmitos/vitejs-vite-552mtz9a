@@ -1,5 +1,9 @@
 # Escuela Los Mitos — contexto y traspaso a Codex
 
+## Prueba de MitosChords desde Drive
+
+La vista previa de la plataforma ofrece una ruta de Administración para abrir It’s a Heartache. La API lee un único HTML privado de Drive con la identidad técnica de solo lectura y valida su huella. El navegador recibe el archivo por partes y abre el lector en un marco aislado. La prueba usa la sesión de Firebase Auth y no consulta ni modifica documentos de Firestore.
+
 Preparado el 5 de noviembre de 2026 a partir de la última entrega completa revisada. Este documento transfiere decisiones y estado del trabajo; no es una copia literal de todo el historial de conversaciones ni una exportación de producción.
 
 ## 1. Qué es y para quién se desarrolla

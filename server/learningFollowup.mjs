@@ -78,6 +78,19 @@ function assignmentContent(params, requireLink = false) {
   return { title, notes, url, fileId };
 }
 
+function taskResource(entry) {
+  if (entry.fileId) return { hasProtectedResource: true };
+  if (!entry.externalUrl) return {};
+  try {
+    const url = new URL(entry.externalUrl);
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
+      && !mentionsDrive(`${url.hostname.replace(/\.$/, '')}/`)) return { externalUrl: url.href };
+  } catch {
+    // Los enlaces antiguos que no se pueden abrir se omiten.
+  }
+  return {};
+}
+
 const assignmentVersion = students => createHash('sha256').update(JSON.stringify(students
   .map(({ id, editVersion }) => [id, editVersion || ''])
   .sort(([left], [right]) => left.localeCompare(right)))).digest('hex');
@@ -299,7 +312,7 @@ export function createLearningHandler({ store, drive, verifyToken, pilotStudentI
             group.latest = entry;
             group.title = entry.title;
           }
-          group.students.push({ id, archived: Boolean(entry.archivedAt) });
+          group.students.push({ id, archived: Boolean(entry.archivedAt), ...taskResource(entry) });
           group.versions.push({ id, editVersion: entry.editVersion });
         }
       }

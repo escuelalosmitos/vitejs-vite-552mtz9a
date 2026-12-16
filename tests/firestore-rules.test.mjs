@@ -643,6 +643,23 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       }
     });
 
+    await t.test('el estado de Google Contactos se consulta por ficha y se escribe solo desde servidor', async () => {
+      const path = `googleContactSync/${STUDENT.id}`;
+      await testEnv.withSecurityRulesDisabled(async context => {
+        await setDoc(doc(context.firestore(), path), { status: 'pending', dueAt: 0 });
+        await setDoc(doc(context.firestore(), 'googleContactSyncControl/account'), { accountSub: 'cuenta-ficticia' });
+      });
+      const admin = authenticated(testEnv, ADMIN);
+      await assertSucceeds(getDoc(doc(admin, path)));
+      await assertFails(getDocs(collection(admin, 'googleContactSync')));
+      await assertFails(updateDoc(doc(admin, path), { resourceName: 'people/c999' }));
+      await assertFails(getDoc(doc(admin, 'googleContactSyncControl/account')));
+      for (const db of [authenticated(testEnv, STUDENT), authenticated(testEnv, TEACHER), testEnv.unauthenticatedContext().firestore()]) {
+        await assertFails(getDoc(doc(db, path)));
+        await assertFails(setDoc(doc(db, path), { status: 'synced' }));
+      }
+    });
+
     await t.test('alumno con foto: iniciar sesión no depende de revalidar una ruta ya guardada', async () => {
       const profilePath = `${ROOT}/students/${STUDENT.id}`;
       await testEnv.withSecurityRulesDisabled(async context => {

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { parse } from 'espree';
+import { normalizeContactPhone } from '../src/components/studentContactPhoneUtils.js';
 import { getMatchingAbsenceGestiones } from '../src/components/absenceAttendanceUtils.js';
 import { buildMitoboxReservationId, buildMitoboxSlotId, buildMitoboxReservationGroupId, canReserveMitoboxAt, sortMitoboxSlots, isMitoboxSlotSelectionConsecutive } from '../src/components/mitoboxUtils.js';
 
@@ -38,12 +39,13 @@ test('L04: el alta directa manual conserva el circuito Tadosi autorizado por Pac
   const saved=[];
   const create=extract('createServiceOnlyStudent',{
     serviceStudentDraft:{name:'Externo ficticio',email:'external@example.com',hasMitobox:true},students:[],
-    normalizeEmail:s=>s.toLowerCase(),alert:()=>{},user:{email:'admin@example.com'},db:{},appId:'default-app-id',
-    doc:(...parts)=>parts.slice(1).join('/'),setDoc:async(path,data)=>saved.push({path,data}),
+    normalizeEmail:s=>s.toLowerCase(),normalizeContactPhone,alert:()=>{},user:{email:'admin@example.com'},db:{},appId:'default-app-id',
+    saveNewStudentWithPhone:async(_db,appId,id,data,phone)=>saved.push({path:`artifacts/${appId}/students/${id}`,data,phone}),
     setSavingServiceStudent:()=>{},setServiceStudentModal:()=>{},setServiceStudentDraft:()=>{},setFilterStatus:()=>{},setSearchStudent:()=>{}
   });
   await create();
   assert.equal(saved.length,1);
+  assert.equal(saved[0].phone,'');
   const student=saved[0].data;
   assert.equal(student.hasMitobox,true);assert.equal(student.classes.length,0);
   assert.equal(student.mitoboxMonthlyFee,undefined);assert.equal(student.mitoboxContractGestionId,undefined);

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { requestFollowup } from './learningFollowupClient.js';
+import { openFollowupFile, requestFollowup } from './learningFollowupClient.js';
 
 const assignmentDate = new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', dateStyle: 'medium', timeStyle: 'short' });
+const actionButton = 'rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50';
 
 export default function ClassLearningGroupTasks({ user, classPath, students, version }) {
   const [open, setOpen] = useState(false);
@@ -127,6 +128,7 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
     const pending = task.students.filter(student => !student.archived);
     const choosing = !student && selection?.id === task.id;
     const editing = !student && editor?.id === task.id;
+    const resourceOwner = student || task.students.find(person => person.hasProtectedResource || person.externalUrl);
     return <article key={task.id} className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
@@ -136,14 +138,23 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
             {student ? (student.archived ? 'En Repaso' : 'Pendiente') : `${pending.length} pendientes · ${task.students.length - pending.length} conseguidas`}
           </p>
         </div>
-        {student ? <button type="button" disabled={saving} onClick={() => setStudentArchive(task, student)}
-          className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">
-          {student.archived ? 'Volver a Pendientes' : 'Pasar a Repaso'}
-        </button> : !choosing && !editing && <div className="flex flex-wrap gap-2">
-          {pending.length > 0 && <button type="button" disabled={saving} onClick={() => choose(task)}
-            className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">Marcar como conseguida</button>}
-          {task.edit && <button type="button" disabled={saving} onClick={() => edit(task)}
-            className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">Editar asignación</button>}
+        {!choosing && !editing && <div className="flex flex-wrap gap-2">
+          {resourceOwner?.hasProtectedResource && <button type="button" disabled={saving} className={actionButton}
+            aria-label={`Abrir recurso de ${task.title}`} onClick={() => {
+              setError('');
+              return openFollowupFile(user, { classPath, studentId: resourceOwner.id, entryId: task.id })
+                .catch(cause => setError(cause.message));
+            }}>Abrir</button>}
+          {resourceOwner?.externalUrl && <a className={actionButton} href={resourceOwner.externalUrl}
+            target="_blank" rel="noopener noreferrer" aria-label={`Abrir enlace de ${task.title}`}>Abrir</a>}
+          {student ? <button type="button" disabled={saving} onClick={() => setStudentArchive(task, student)} className={actionButton}>
+            {student.archived ? 'Volver a Pendientes' : 'Pasar a Repaso'}
+          </button> : <>
+            {pending.length > 0 && <button type="button" disabled={saving} onClick={() => choose(task)}
+              className={actionButton}>Marcar como conseguida</button>}
+            {task.edit && <button type="button" disabled={saving} onClick={() => edit(task)}
+              className={actionButton}>Editar asignación</button>}
+          </>}
         </div>}
       </div>
       {choosing && <fieldset className="space-y-2" disabled={saving}>

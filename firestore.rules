@@ -1506,6 +1506,11 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // Los enlaces con Google solo se escriben desde la API del servidor.
+    match /googleContactSync/{studentId} {
+      allow get: if isAdmin();
+    }
+
     match /artifacts/{appId}/{collection}/{document=**} {
       // Gestiones tiene reglas propias para conservar contratos y resguardos.
       allow read, write: if isAdmin() && collection != 'gestiones';

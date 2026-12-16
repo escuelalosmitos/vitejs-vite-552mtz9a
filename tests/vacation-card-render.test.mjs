@@ -157,11 +157,14 @@ test('Por alumno muestra las tareas de la persona elegida y actualiza solo su es
   const { code } = await transformWithOxc(source.replace(/^import .*$/gm, '').replace('export default function', 'function'), 'teacher-tasks.jsx');
   const students = [{ id: 'a', name: 'Alba' }, { id: 'b', name: 'Bruno' }];
   const rows = [
-    { id: 'ritmo', title: 'Ritmo común', students: [{ id: 'a', archived: true }, { id: 'b', archived: false }] },
+    { id: 'ritmo', title: 'Ritmo común', edit: { version: 'v1' },
+      students: [{ id: 'b', archived: false, hasProtectedResource: true }, { id: 'a', archived: true, hasProtectedResource: true }] },
     { id: 'arpegio', title: 'Arpegio individual', students: [{ id: 'b', archived: false }] },
+    { id: 'enlace', title: 'Referencia', students: [{ id: 'a', archived: false, externalUrl: 'https://example.test/ejercicio' }] },
   ];
   const slots = [true, rows, ['a', 'b'], null, null, false, '', '', 0, 'students', 'a'];
   const calls = [];
+  const files = [];
   let hook = 0;
   const View = vm.runInNewContext(`(() => { ${code}; return ClassLearningGroupTasks; })()`, {
     require(module) { assert.equal(module, 'react/jsx-runtime'); return jsxRuntime; },
@@ -171,6 +174,7 @@ test('Por alumno muestra las tareas de la persona elegida y actualiza solo su es
     },
     useEffect() {},
     requestFollowup: async (_user, request) => { calls.push({ ...request }); },
+    openFollowupFile: async (_user, params) => { files.push({ ...params }); },
   });
   const render = () => {
     hook = 0;
@@ -181,6 +185,7 @@ test('Por alumno muestra las tareas de la persona elegida y actualiza solo su es
   assert.match(markup, /aria-pressed="true"[^>]*>Por alumno/);
   assert.match(markup, /<details(?![^>]*\bopen\b)[^>]*>[\s\S]*Conseguidas \(1\)[\s\S]*Ritmo común/);
   assert.doesNotMatch(markup, /Arpegio individual/);
+  assert.match(markup, /<a [^>]+href="https:\/\/example\.test\/ejercicio"[^>]+target="_blank"[^>]*>Abrir<\/a>/);
   const buttons = [];
   function collect(node) {
     if (Array.isArray(node)) return node.forEach(collect);
@@ -188,10 +193,21 @@ test('Por alumno muestra las tareas de la persona elegida y actualiza solo su es
     if (node?.props) collect(node.props.children);
   }
   collect(tree);
+  await buttons.find(button => button.children === 'Abrir').onClick();
+  assert.deepEqual(files, [{ classPath: 'teacher/clases/guitarra', studentId: 'a', entryId: 'ritmo' }]);
   await buttons.find(button => button.children === 'Volver a Pendientes').onClick();
   assert.deepEqual(calls, [{ action: 'archive', classPath: 'teacher/clases/guitarra', entryId: 'ritmo', studentId: 'a', archived: false }]);
   assert.deepEqual(slots[1][0].students.map(student => student.archived), [false, false]);
   assert.match(renderToStaticMarkup(render()), /Pasar a Repaso/);
+  slots[9] = 'tasks';
+  const groupTree = render();
+  const groupMarkup = renderToStaticMarkup(groupTree);
+  assert.match(groupMarkup, />Abrir<\/button>[\s\S]*Marcar como conseguida[\s\S]*Editar asignación/);
+  buttons.length = 0;
+  collect(groupTree);
+  assert.equal(buttons.filter(button => button.children === 'Abrir').length, 1);
+  await buttons.find(button => button.children === 'Abrir').onClick();
+  assert.deepEqual(files.at(-1), { classPath: 'teacher/clases/guitarra', studentId: 'b', entryId: 'ritmo' });
 });
 
 test('las dos entradas comparten el formulario de tarea y el seguimiento individual oculta la lista al abrirlo', async () => {

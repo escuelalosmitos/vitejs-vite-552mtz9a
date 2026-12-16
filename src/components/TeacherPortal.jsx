@@ -3,7 +3,7 @@ import {
   ClipboardList, History, BarChart3, Check, X, AlertCircle, Save, Mail, 
   Trash2, Calendar, Clock, User, Music, RefreshCw, Play, 
   MessageSquare, LogOut, CornerDownRight, BookOpen, CalendarOff, Ticket, 
-  Snowflake, Timer, Palmtree, PartyPopper, Coffee, MapPin, Bell, UserMinus, 
+  Snowflake, Palmtree, PartyPopper, Coffee, MapPin, Bell, UserMinus,
   RefreshCcw, PlusCircle, CheckCircle, ShieldAlert, LayoutGrid, FileText, Ghost,
   Megaphone, Send, Link as LinkIcon, ChevronLeft, ChevronRight
 } from 'lucide-react';
@@ -16,6 +16,7 @@ import { retainGestionForAttendance, getMatchingAbsenceGestiones, getRelatedAbse
 import { reconcileAttendedAbsence } from './absenceAttendanceReconciliation.js';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
 import ClassLearningGroupTasks from './ClassLearningGroupTasks.jsx';
+import ClassInternalNotes from './ClassInternalNotes.jsx';
 import LearningTaskForm from './LearningTaskForm.jsx';
 import { getLogbookUpdate } from './logbookFormatting.js';
 import { isGoogleDriveLink, learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningPilotAssignmentsEnabled, learningSchoolFollowup, openFollowupFile, requestFollowup } from './learningFollowupClient.js';
@@ -5480,67 +5481,15 @@ Alumnos activos reales: ${activeStudents.length}${effectiveStudents.length !== a
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest flex items-center gap-1"><Clock className="w-3 h-3" /> Horario</label>
-                      <input 
-                        type="time" 
-                        value={currentSession.time} 
-                        disabled
-                        className="w-full p-4 rounded-xl font-bold bg-zinc-100 text-zinc-400 border-2 border-zinc-200 cursor-not-allowed" 
-                      />
+                  <div className="mb-5 flex items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900">{currentSession.subject} · {currentSession.time}</p>
+                      <p className="text-xs font-medium text-slate-600">
+                        {getClassCenterName(currentSession)} · {getClassRoomName(currentSession)} · {currentSession.duration || 60} min
+                        {Number(currentSession.capacity) > 0 && ` · Aforo de ${currentSession.capacity} ${Number(currentSession.capacity) === 1 ? 'plaza' : 'plazas'}`}
+                      </p>
                     </div>
-
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest flex items-center gap-1"><MapPin className="w-3 h-3" /> Sede</label>
-                      <input 
-                        type="text" 
-                        value={getClassCenterName(currentSession)} 
-                        disabled
-                        className="w-full p-4 rounded-xl font-bold bg-zinc-100 text-zinc-400 border-2 border-zinc-200 cursor-not-allowed" 
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest flex items-center gap-1"><LayoutGrid className="w-3 h-3" /> Sala</label>
-                      <input 
-                        type="text" 
-                        value={getClassRoomName(currentSession)} 
-                        disabled
-                        className="w-full p-4 rounded-xl font-bold bg-zinc-100 text-zinc-400 border-2 border-zinc-200 cursor-not-allowed" 
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest flex items-center gap-1"><Music className="w-3 h-3" /> Instrumento</label>
-                      <input 
-                        type="text" 
-                        value={currentSession.subject} 
-                        disabled
-                        className="w-full p-4 rounded-xl font-bold bg-zinc-100 text-zinc-400 border-2 border-zinc-200 cursor-not-allowed" 
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest flex items-center gap-1"><User className="w-3 h-3" /> Aforo Máximo</label>
-                      <input 
-                        type="text" 
-                        value={currentSession.capacity} 
-                        disabled
-                        className="w-full p-4 rounded-xl font-bold bg-zinc-100 text-zinc-400 border-2 border-zinc-200 cursor-not-allowed" 
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-400 uppercase tracking-widest flex items-center gap-1"><Timer className="w-3 h-3" /> Duración (min)</label>
-                      <input 
-                        type="text" 
-                        value={currentSession.duration} 
-                        disabled
-                        className="w-full p-4 rounded-xl font-bold bg-zinc-100 text-zinc-400 border-2 border-zinc-200 cursor-not-allowed" 
-                      />
-                    </div>
+                    {currentSession.refPath && <ClassInternalNotes key={currentSession.refPath} db={db} classPath={currentSession.refPath} />}
                   </div>
 
                   <div className="space-y-2 mt-2">

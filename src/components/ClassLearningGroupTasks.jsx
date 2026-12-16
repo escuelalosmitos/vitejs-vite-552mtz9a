@@ -13,6 +13,8 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const [view, setView] = useState('tasks');
+  const [openStudentId, setOpenStudentId] = useState('');
   const names = new Map(students.map(student => [student.id, student.name]));
 
   useEffect(() => {
@@ -94,6 +96,25 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
     }
   }
 
+  async function setStudentArchive(task, student) {
+    if (saving) return;
+    const archived = !student.archived;
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      await requestFollowup(user, { action: 'archive', classPath, entryId: task.id, studentId: student.id, archived });
+      setTasks(previous => previous?.map(row => row.id === task.id ? {
+        ...row, students: row.students.map(person => person.id === student.id ? { ...person, archived } : person),
+      } : row));
+      setNotice(archived ? 'Tarea en Repaso.' : 'Tarea devuelta a Pendientes.');
+    } catch (cause) {
+      setError(cause.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function reload() {
     setTasks(null);
     setSelection(null);
@@ -102,20 +123,23 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
     setRefresh(current => current + 1);
   }
 
-  function renderTask(task) {
+  function renderTask(task, student) {
     const pending = task.students.filter(student => !student.archived);
-    const choosing = selection?.id === task.id;
-    const editing = editor?.id === task.id;
+    const choosing = !student && selection?.id === task.id;
+    const editing = !student && editor?.id === task.id;
     return <article key={task.id} className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h4 className="break-words text-sm font-black">{task.title}</h4>
           <p className="text-xs font-medium text-zinc-600">
             {Number.isFinite(Date.parse(task.createdAt)) && `${assignmentDate.format(new Date(task.createdAt))} · `}
-            {pending.length} pendientes · {task.students.length - pending.length} conseguidas
+            {student ? (student.archived ? 'En Repaso' : 'Pendiente') : `${pending.length} pendientes · ${task.students.length - pending.length} conseguidas`}
           </p>
         </div>
-        {!choosing && !editing && <div className="flex flex-wrap gap-2">
+        {student ? <button type="button" disabled={saving} onClick={() => setStudentArchive(task, student)}
+          className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">
+          {student.archived ? 'Volver a Pendientes' : 'Pasar a Repaso'}
+        </button> : !choosing && !editing && <div className="flex flex-wrap gap-2">
           {pending.length > 0 && <button type="button" disabled={saving} onClick={() => choose(task)}
             className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">Marcar como conseguida</button>}
           {task.edit && <button type="button" disabled={saving} onClick={() => edit(task)}
@@ -179,14 +203,27 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
     </article>;
   }
 
-  const pendingTasks = [];
-  const completedTasks = [];
-  for (const task of tasks || []) {
-    if (task.students.length && task.students.every(student => student.archived)) {
-      completedTasks.push(task);
-    } else {
-      pendingTasks.push(task);
+  function renderLists(studentId) {
+    const pending = [];
+    const completed = [];
+    for (const task of tasks || []) {
+      const student = studentId && task.students.find(person => person.id === studentId);
+      if (studentId && !student) continue;
+      const done = student ? student.archived : task.students.length && task.students.every(person => person.archived);
+      (done ? completed : pending).push(renderTask(task, student));
     }
+    if (!pending.length && !completed.length) {
+      return <p className="text-sm text-zinc-600">Todavía no hay tareas asignadas.</p>;
+    }
+    return <>
+      {pending}
+      {completed.length > 0 && <details className="rounded-xl border border-zinc-200 bg-white">
+        <summary className="cursor-pointer rounded-xl px-3 py-2 text-sm font-bold text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700">
+          Conseguidas ({completed.length})
+        </summary>
+        <div className="space-y-3 px-3 pb-3">{completed}</div>
+      </details>}
+    </>;
   }
 
   return <section className="space-y-3 rounded-2xl border border-zinc-200 p-4">
@@ -198,6 +235,7 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
           setEditor(null);
           setError('');
           setNotice('');
+          setOpenStudentId('');
         }
         setOpen(!open);
       }}>
@@ -210,14 +248,26 @@ export default function ClassLearningGroupTasks({ user, classPath, students, ver
         <button type="button" className="font-bold underline" disabled={saving} onClick={reload}>Actualizar lista</button>
       </div>}
       {!tasks && !error && <p role="status" className="text-sm text-zinc-600">Cargando tareas…</p>}
-      {tasks?.length === 0 && <p className="text-sm text-zinc-600">Todavía no hay tareas para gestionar en esta clase.</p>}
-      {pendingTasks.map(renderTask)}
-      {completedTasks.length > 0 && <details className="rounded-xl border border-zinc-200 bg-white">
-        <summary className="cursor-pointer rounded-xl px-3 py-2 text-sm font-bold text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700">
-          Conseguidas ({completedTasks.length})
-        </summary>
-        <div className="space-y-3 px-3 pb-3">{completedTasks.map(renderTask)}</div>
-      </details>}
+      {tasks && <>
+        <div role="group" aria-label="Vista de tareas" className="flex gap-1">
+          {[['tasks', 'Por tarea'], ['students', 'Por alumno']].map(([value, label]) => <button key={value}
+            type="button" aria-pressed={view === value} disabled={saving}
+            className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-bold aria-pressed:bg-slate-900 aria-pressed:text-white"
+            onClick={() => { setView(value); setEditor(null); setSelection(null); }}>{label}</button>)}
+        </div>
+        {view === 'tasks' && renderLists()}
+        {view === 'students' && eligibleStudentIds.length === 0 && <p className="text-sm text-zinc-600">No hay alumnos para consultar en esta clase.</p>}
+        {view === 'students' && [...eligibleStudentIds].sort((a, b) => (names.get(a) || '').localeCompare(names.get(b) || '', 'es')).map(id => (
+          <section key={id} className="space-y-2 rounded-xl border border-zinc-200 p-3">
+            <button type="button" aria-expanded={openStudentId === id}
+              onClick={() => setOpenStudentId(previous => previous === id ? '' : id)}
+              className="flex w-full items-center justify-between text-left text-sm font-bold">
+              {names.get(id) || 'Alumno'} <span aria-hidden="true">{openStudentId === id ? '−' : '+'}</span>
+            </button>
+            {openStudentId === id && renderLists(id)}
+          </section>
+        ))}
+      </>}
     </div>}
   </section>;
 }

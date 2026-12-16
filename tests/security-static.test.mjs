@@ -133,7 +133,7 @@ test('las nuevas reformas mantienen cada aviso en su sección y evitan lecturas 
   assert.match(admin, /unreadAnnouncementResponses/);
   assert.match(admin, /unreadMitoboxReservations/);
   assert.match(admin, /const totalInboxNotifications = totalPendingInbox/);
-  assert.match(admin, /\.filter\(c => c\.isClassOperative\)/);
+  assert.match(admin, /\.filter\(c => c\.isClassOperative \|\| biMovementsByClass\.get\(biClassKey\(c\)\)\?\.length\)/);
   assert.match(admin, /ajuste_cuota_apertura_grupo/);
   assert.match(admin, /privateOpeningSelected/);
 

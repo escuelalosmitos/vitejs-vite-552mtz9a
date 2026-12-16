@@ -6,6 +6,7 @@ import { parse } from 'espree';
 import * as utils from '../src/components/fixedServicesUtils.js';
 import * as locker from '../src/components/mitolockerContractUtils.js';
 import { describeCancellation } from '../src/components/schoolWorkflowUtils.js';
+import { classRosterMovements } from '../src/components/classRosterTimeline.js';
 const sources = await Promise.all(['AdminPortal.jsx', 'StudentPortal.jsx', '../App.jsx'].map(name => readFile(`src/components/${name}`, 'utf8')));
 const asts = sources.map(source => parse(source, {ecmaVersion:'latest',sourceType:'module',range:true,ecmaFeatures:{jsx:true}}));
 function expression(index, name) {
@@ -361,14 +362,14 @@ test('proyección BI incluye ambas altas y respeta el alcance de bajas futuras s
     {gestiones:[{...selection,type:'baja_servicios',studentId:profile.id,status:'completado',scheduledEffectiveDate:'2026-10-01',consolidatedAt:'2026-10-01'}],student:profile,mode:'exclusivo'}
   ];
   for (const scenario of cases) {
-    const ctx={...utils,useMemo:fn=>fn(),recurringClassesOnly:scenario.hasSeat===false?[]:biClasses,students:[scenario.student],maintenancePeriods:[],gestiones:scenario.gestiones,nextMonthStartStr:'2026-12-01',nextMonthEndStr:'2026-12-31',
+    const ctx={...utils,useMemo:fn=>fn(),recurringClassesOnly:scenario.hasSeat===false?[]:biClasses,students:[scenario.student],maintenancePeriods:[],gestiones:scenario.gestiones,nextMonthStartStr:'2026-12-01',nextMonthEndStr:'2026-12-31',biProjectionDate:'2026-12-31',
       normalizeGestionDateString:value=>value,EXTRA_SERVICE_GESTION_TYPES:new Set(['alta_mitolocker']),PROJECTABLE_GESTION_TYPES:new Set(['baja','baja_servicios']),
       isPunctualClass:()=>false,isFixedClassStudent:()=>true,isStudentClassCommittedOnDate:()=>true,
       isExtraServiceGestionType:type=>type==='alta_mitolocker',getMonthStartFromGestionTarget:()=> '2026-12-01'};
     ctx.getExtraServiceConfigByType=load(0,'getExtraServiceConfigByType',ctx);
-    // Ejecuta ambas declaraciones en el orden real de render. Inyectar la función
+    // Ejecuta las declaraciones en el orden real de render. Inyectar la función
     // como un doble oculta un ReferenceError si el useMemo la llama demasiado pronto.
-    const declarations = ['biProjectionInputs', 'getFixedStudentClasses']
+    const declarations = ['buildBiProjectionInputs', 'biProjectionInputs', 'getFixedStudentClasses']
       .sort((a, b) => sources[0].indexOf(`const ${a} =`) - sources[0].indexOf(`const ${b} =`))
       .map(name => `const ${name} = ${expression(0, name)};`)
       .join('\n');
@@ -376,6 +377,63 @@ test('proyección BI incluye ambas altas y respeta el alcance de bajas futuras s
     const student=projection.potential.students[0];
     assert.equal(student.mitolockerMode,scenario.mode);assert.equal(student.hasMitolocker,Boolean(scenario.mode));assert.equal(student.hasMitobox,true);
   }
+});
+
+test('todo el BI y el detalle de movimientos reflejan un alta y una baja dentro del mes proyectado', () => {
+  const classPath = 'users/uno/recurringClasses/repetida';
+  const student = { id: 's1', name: 'Alumna de prueba' };
+  const classes = [
+    { id: 'repetida', refPath: classPath, subject: 'Guitarra', teacher: 'Paco', cuotaBase: 60, students: [] },
+    { id: 'repetida', refPath: 'users/dos/recurringClasses/repetida', subject: 'Bajo', teacher: 'Paco', cuotaBase: 60, students: [] },
+  ];
+  const pending = [
+    { id: 'salida', status: 'pendiente', type: 'baja', studentId: student.id, sourceClassRefPath: classPath, bajaEffectiveDate: '2027-01-20' },
+    { id: 'alta', status: 'pendiente', type: 'ampliar_clases', studentId: student.id, requestedClassRefPath: classPath, requestedClassStartDate: '2027-01-04' },
+  ];
+  const dateShift = (value, days) => {
+    const date = new Date(`${value}T12:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+  };
+  const context = {
+    ...biContext(pending), recurringClassesOnly: classes, students: [student], maintenancePeriods: [],
+    nextMonthStartStr: '2027-01-01', nextMonthEndStr: '2027-01-31',
+    getMonthStartFromGestionTarget: () => '2027-01-01',
+    PROJECTABLE_GESTION_TYPES: new Set(['ampliar_clases', 'baja']), isExtraServiceGestionType: () => false,
+    addDaysToLocalDateString: dateShift, getStudentClassStartDate: entry => entry.classStartDate || '',
+    getStudentClassEndDate: entry => entry.classEndDate || '',
+    hasStudentClassEndedBeforeDate: (entry, _, date) => Boolean(entry.classEndDate && entry.classEndDate < date),
+  };
+  const buildProjection = load(0, 'buildBiProjectionInputs', context);
+  const report = load(0, 'buildBusinessIntelligence', context);
+  for (const [date, count] of [['2027-01-01', 0], ['2027-01-04', 1], ['2027-01-19', 1], ['2027-01-20', 0], ['2027-01-31', 0]]) {
+    const projection = buildProjection(date);
+    for (const [scenario, expected] of [[projection.confirmed, 0], [projection.potential, count]]) {
+      const result = report({
+        classesSnapshot: scenario.classes, studentsSnapshot: scenario.students,
+        maintenanceSnapshot: scenario.maintenancePeriods, referenceDate: date,
+        periodStart: context.nextMonthStartStr, periodEnd: context.nextMonthEndStr,
+      });
+      assert.equal(result.referenceDate, date);
+      assert.equal(result.totalMatriculasActivas, expected);
+      assert.equal(result.totalIngresos, expected * 60);
+      assert.equal(result.porSede.Reus.ingresos, expected * 60);
+      assert.equal(result.porProfe.find(row => row.name === 'Paco').ingresos, expected * 60);
+      assert.equal(result.porInstrumento.find(row => row.name === 'Guitarra').ingresos, expected * 60);
+      assert.equal(result.clasesRentabilidad.find(row => row.refPath === classPath).numAlumnos, expected);
+      assert.equal(result.clasesRentabilidad.find(row => row.refPath !== classPath).numAlumnos, 0);
+    }
+  }
+  const closing = buildProjection(context.nextMonthEndStr).potential;
+  const movements = classRosterMovements(closing.classes[0].students, {
+    start: context.nextMonthStartStr, end: context.nextMonthEndStr, studentById: new Map([[student.id, student]]),
+    startFor: context.getStudentClassStartDate, endFor: context.getStudentClassEndDate, dayAfter: date => dateShift(date, 1),
+  });
+  assert.deepEqual(movements.map(({ type, date, pending }) => ({ type, date, pending })), [
+    { type: 'Alta', date: '2027-01-04', pending: true },
+    { type: 'Baja', date: '2027-01-20', pending: true },
+  ]);
+  assert.equal(classes[0].students.length, 0);
 });
 
 test('al dejar la última plaza ambas modalidades de Mitolocker se cancelan aunque no estén marcadas',async()=>{

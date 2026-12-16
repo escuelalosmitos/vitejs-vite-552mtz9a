@@ -34,7 +34,10 @@ import { compareClassOptions, describeCancellation, formatSchoolTimestamp, getPr
 import { getPublicFormStartDate } from './publicEnrollmentUtils.js';
 import AdminStudentFollowupEditor, { isEditableStudentFollowup } from './AdminStudentFollowupEditor.jsx';
 import AdminStudentLearningFollowup from './AdminStudentLearningFollowup.jsx';
-import AdminStudentContactPhone from './AdminStudentContactPhone.jsx';
+import AdminStudentContactPhone, { StudentContactPhoneField } from './AdminStudentContactPhone.jsx';
+import { normalizeContactPhone } from './studentContactPhoneUtils.js';
+import { invalidContactPhoneMessage, saveNewStudentWithPhone } from './adminStudentContactStore.js';
+import AdminContactSyncButton from './AdminContactSyncButton.jsx';
 import ResponsiveAdminDetail from './ResponsiveAdminDetail.jsx';
 import { getExpansionStartDate, getExpansionDateError, buildPublicClassSelectionId, getPublishedExpansionClass, isPublicExpansionSeat, isExpansionDate } from './classExpansionUtils.js';
 import { formatLocatorTurn, locatorClassSignature, locatorStudentPlanningData, buildLocatorEmailPayload } from './locatorEmailUtils.js';
@@ -2493,7 +2496,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
   const [mitoboxSlotUsage, setMitoboxSlotUsage] = useState([]);
   const [mitoboxDataError, setMitoboxDataError] = useState('');
   const [serviceStudentModal, setServiceStudentModal] = useState(false);
-  const [serviceStudentDraft, setServiceStudentDraft] = useState({ name: '', email: '', hasMitobox: true, hasMitoverso: false, hasGymusik: false });
+  const [serviceStudentDraft, setServiceStudentDraft] = useState({ name: '', email: '', phone: '', hasMitobox: true, hasMitoverso: false, hasGymusik: false });
   const [savingServiceStudent, setSavingServiceStudent] = useState(false);
 
   const [selectedPayrollMonth, setSelectedPayrollMonth] = useState(new Date().toISOString().substring(0, 7));
@@ -8440,11 +8443,13 @@ ${sourceClassLine || gestionData.sourceClassId || 'No indicada'}`);
   const createServiceOnlyStudent = async () => {
     const name = String(serviceStudentDraft.name || '').trim();
     const email = normalizeEmail(serviceStudentDraft.email || '');
+    const phone = normalizeContactPhone(serviceStudentDraft.phone);
     const hasMitobox = serviceStudentDraft.hasMitobox === true;
     const hasMitoverso = serviceStudentDraft.hasMitoverso === true;
     const hasGymusik = serviceStudentDraft.hasGymusik === true;
     if (!name) return alert('Escribe el nombre del usuario.');
     if (!email || !email.includes('@')) return alert('Escribe un correo válido.');
+    if (phone === null) return alert(invalidContactPhoneMessage);
     if (!hasMitobox && !hasMitoverso && !hasGymusik) return alert('Activa al menos un servicio.');
     if (students.some(student => normalizeEmail(student.email || '') === email)) {
       return alert('Ya existe una ficha con ese correo. Activa el servicio desde su fila del CRM.');
@@ -8454,7 +8459,7 @@ ${sourceClassLine || gestionData.sourceClassId || 'No indicada'}`);
     try {
       const studentId = `service-${Date.now()}`;
       const nowIso = new Date().toISOString();
-      await setDoc(doc(db, 'artifacts', appId, 'students', studentId), {
+      await saveNewStudentWithPhone(db, appId, studentId, {
         name,
         alias: '',
         useAlias: false,
@@ -8477,7 +8482,7 @@ ${sourceClassLine || gestionData.sourceClassId || 'No indicada'}`);
         createdAt: nowIso,
         updatedAt: nowIso,
         createdBy: user?.email || 'admin'
-      });
+      }, phone);
       if (hasGymusik) {
         await setDoc(doc(db, 'artifacts', appId, 'gymusikMembers', studentId), {
           studentId,
@@ -8502,7 +8507,7 @@ ${sourceClassLine || gestionData.sourceClassId || 'No indicada'}`);
       }
       if (hasGymusik) await initializeGymusikCredits({ db, appId, member: { id: studentId } });
       setServiceStudentModal(false);
-      setServiceStudentDraft({ name: '', email: '', hasMitobox: true, hasMitoverso: false, hasGymusik: false });
+      setServiceStudentDraft({ name: '', email: '', phone: '', hasMitobox: true, hasMitoverso: false, hasGymusik: false });
       setFilterStatus('sin_plaza');
       setSearchStudent(email);
       alert('Usuario creado. Ya puede activar su cuenta desde “Primera vez aquí” con este correo.');
@@ -14420,6 +14425,7 @@ ${valueOrDash(comments.privateNote)}`,
     if (!resurrectClassModal) return null;
     const [searchName, setSearchName] = useState('');
     const [email, setEmail] = useState('');
+    const [contactPhone, setContactPhone] = useState('');
     const [classStartDateInput, setClassStartDateInput] = useState(() => isPunctualClass(resurrectClassModal) ? todayStr : getNextClassDateForDay(resurrectClassModal.dayOfWeek, todayStr));
     const [privateOpeningSelected, setPrivateOpeningSelected] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -14438,6 +14444,8 @@ ${valueOrDash(comments.privateNote)}`,
       : '';
     const handleResurrect = async () => {
       if (!searchName.trim()) return alert("Debes escribir el nombre del alumno.");
+      const phone = willCreateStudentForResurrect ? normalizeContactPhone(contactPhone) : '';
+      if (phone === null) return alert(invalidContactPhoneMessage);
       setSaving(true);
       try {
         let studentId;
@@ -14482,6 +14490,7 @@ ${startDateWarning}
           ? selectedClassStartDate
           : normalizeStudentClassStartDate(existingStudent?.classStartDate || '');
 
+        let newStudentProfile;
         if (existingStudent) {
           const studentUpdate = {
             email: existingStudent.email || email.trim().toLowerCase(),
@@ -14506,7 +14515,7 @@ ${startDateWarning}
           };
           await updateDoc(doc(db, 'artifacts', appId, 'students', studentId), studentUpdate);
         } else {
-          await setDoc(doc(db, 'artifacts', appId, 'students', studentId), {
+          newStudentProfile = {
             name: searchName.trim(),
             email: email.trim().toLowerCase(),
             globalStatus: 'activo',
@@ -14522,7 +14531,7 @@ ${startDateWarning}
             triviaVictories: 0,
             internalNotes: 'Añadido al reactivar grupo',
             classStartDate: selectedClassStartDate
-          });
+          };
         }
         const fixedStudentsBefore = (resurrectClassModal.students || []).filter(isFixedClassStudent);
         const isPrivateOpeningStarter = !isPunctualClass(resurrectClassModal)
@@ -14545,7 +14554,7 @@ ${startDateWarning}
         };
         const targetPath = doc(db, resurrectClassModal.refPath);
         const updatedStudents = [...(resurrectClassModal.students || []), newStudentPayload];
-        await updateDoc(targetPath, {
+        const classPatch = {
           ...withClassStudentIndex(updatedStudents),
           ...getFormationActivationPatch(resurrectClassModal, updatedStudents),
           ...(isPrivateOpeningStarter ? {
@@ -14554,7 +14563,12 @@ ${startDateWarning}
             privateOpeningStartedAt: new Date().toISOString(),
             autoAdvanceStartDate: false
           } : {})
-        });
+        };
+        if (createdNow) {
+          await saveNewStudentWithPhone(db, appId, studentId, newStudentProfile, phone, { ref: targetPath, data: classPatch });
+        } else {
+          await updateDoc(targetPath, classPatch);
+        }
         await ensurePrivateOpeningConversionAlert(resurrectClassModal, updatedStudents);
 
         let initialEmailSent = false;
@@ -14633,6 +14647,7 @@ ${startDateWarning}
               <label className="text-[10px] font-black uppercase text-zinc-500 mb-1 block">Correo Electrónico (Opcional)</label>
               <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="Solo si es alumno nuevo" className="w-full p-3 bg-zinc-50 border-2 border-zinc-200 rounded-xl font-bold text-sm outline-none focus:border-indigo-500 transition-colors" />
             </div>
+            {willCreateStudentForResurrect && <StudentContactPhoneField value={contactPhone} onChange={setContactPhone}/>}
             {showClassStartDateForResurrect && (
               <div className="p-4 bg-emerald-50 border border-emerald-100 rounded-2xl">
                 <label className="text-[10px] font-black uppercase text-emerald-700 mb-1 flex items-center gap-1"><Calendar className="w-3 h-3"/> Fecha de inicio de las clases *</label>
@@ -14674,6 +14689,7 @@ ${startDateWarning}
     const c = viewClassModal;
     const [searchName, setSearchName] = useState('');
     const [emailInput, setEmailInput] = useState('');
+    const [contactPhone, setContactPhone] = useState('');
     const [classStartDateInput, setClassStartDateInput] = useState(() => isPunctualClass(c) ? todayStr : getNextClassDateForDay(c.dayOfWeek, todayStr));
     const [pendingStartSelected, setPendingStartSelected] = useState(false);
     const [privateOpeningSelected, setPrivateOpeningSelected] = useState(false);
@@ -14720,6 +14736,8 @@ ${startDateWarning}
 
     const handleAddStudent = async () => {
       if (!searchName.trim()) return alert("Debes escribir el nombre del alumno.");
+      const phone = willCreateStudentForAdd ? normalizeContactPhone(contactPhone) : '';
+      if (phone === null) return alert(invalidContactPhoneMessage);
       if (isFull) {
         if (!window.confirm(`⚠️ AVISO MODO ADMIN:\n\nEl aforo de esta clase está completo (${currentCount}/${maxCap}).\n¿Quieres forzar la matriculación saltándote el límite?`)) return;
       }
@@ -14769,6 +14787,7 @@ ${startDateWarning}
           ? selectedClassStartDate
           : normalizeStudentClassStartDate(existingStudent?.classStartDate || '');
 
+        let newStudentProfile;
         if (existingStudent) {
           const studentUpdate = {
             email: existingStudent.email || emailInput.trim().toLowerCase(),
@@ -14799,7 +14818,7 @@ ${startDateWarning}
           };
           await updateDoc(doc(db, 'artifacts', appId, 'students', studentId), studentUpdate);
         } else {
-          await setDoc(doc(db, 'artifacts', appId, 'students', studentId), {
+          newStudentProfile = {
             name: searchName.trim(),
             email: emailInput.trim().toLowerCase(),
             globalStatus: 'activo',
@@ -14817,7 +14836,7 @@ ${startDateWarning}
             classStartDate: selectedClassStartDate,
             pendingStartOnly: pendingStartSelected,
             pendingStartClassIds: pendingStartSelected ? [c.id] : []
-          });
+          };
         }
         const fixedStudentsBefore = (c.students || []).filter(isFixedClassStudent);
         const isPrivateOpeningStarter = !isPunctual
@@ -14844,7 +14863,7 @@ ${startDateWarning}
         };
         const targetPath = doc(db, c.refPath);
         const updatedStudents = [...(c.students || []), newStudentPayload];
-        await updateDoc(targetPath, {
+        const classPatch = {
           ...withClassStudentIndex(updatedStudents),
           ...getFormationActivationPatch(c, updatedStudents),
           ...(isPrivateOpeningStarter ? {
@@ -14853,7 +14872,12 @@ ${startDateWarning}
             privateOpeningStartedAt: new Date().toISOString(),
             autoAdvanceStartDate: false
           } : {})
-        });
+        };
+        if (createdNow) {
+          await saveNewStudentWithPhone(db, appId, studentId, newStudentProfile, phone, { ref: targetPath, data: classPatch });
+        } else {
+          await updateDoc(targetPath, classPatch);
+        }
         await ensurePrivateOpeningConversionAlert(c, updatedStudents);
 
         let initialEmailSent = false;
@@ -14909,6 +14933,7 @@ ${startDateWarning}
             : `✅ Alumno existente añadido. Profesor avisado por correo. No se ha enviado email al alumno porque no es alta inicial.`);
         setSearchName('');
         setEmailInput('');
+        setContactPhone('');
         setPendingStartSelected(false);
         setClassStartDateInput(isPunctual ? todayStr : getNextClassDateForDay(c.dayOfWeek, todayStr));
       } catch (e) {
@@ -15096,6 +15121,7 @@ ${startDateWarning}
                 {saving ? '...' : 'Añadir'}
               </button>
             </div>
+            {willCreateStudentForAdd && <div className="mt-3"><StudentContactPhoneField value={contactPhone} onChange={setContactPhone}/></div>}
             {!isPunctual && (
               <label className="mt-4 flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-2xl cursor-pointer">
                 <input
@@ -15512,6 +15538,7 @@ ${startDateWarning}
             <div className="space-y-4">
               <div><label className="text-[10px] font-black uppercase tracking-widest text-zinc-500 block mb-1">Nombre y apellidos</label><input value={serviceStudentDraft.name} onChange={event => setServiceStudentDraft(previous => ({ ...previous, name: event.target.value }))} className="w-full p-3 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none focus:border-blue-500 font-bold"/></div>
               <div><label className="text-[10px] font-black uppercase tracking-widest text-zinc-500 block mb-1">Correo de acceso</label><input type="email" value={serviceStudentDraft.email} onChange={event => setServiceStudentDraft(previous => ({ ...previous, email: event.target.value }))} className="w-full p-3 bg-zinc-50 border-2 border-zinc-200 rounded-xl outline-none focus:border-blue-500 font-bold"/></div>
+              <StudentContactPhoneField value={serviceStudentDraft.phone} onChange={value => setServiceStudentDraft(previous => ({ ...previous, phone: value }))}/>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className={`p-4 rounded-2xl border-2 cursor-pointer ${serviceStudentDraft.hasMitobox ? 'border-blue-500 bg-blue-50' : 'border-zinc-200 bg-zinc-50'}`}><input type="checkbox" checked={serviceStudentDraft.hasMitobox} onChange={event => setServiceStudentDraft(previous => ({ ...previous, hasMitobox: event.target.checked }))} className="accent-blue-600 mr-2"/><span className="font-black text-xs uppercase tracking-widest">Mitobox</span></label>
                 <label className={`p-4 rounded-2xl border-2 cursor-pointer ${serviceStudentDraft.hasMitoverso ? 'border-indigo-500 bg-indigo-50' : 'border-zinc-200 bg-zinc-50'}`}><input type="checkbox" checked={serviceStudentDraft.hasMitoverso} onChange={event => setServiceStudentDraft(previous => ({ ...previous, hasMitoverso: event.target.checked }))} className="accent-indigo-600 mr-2"/><span className="font-black text-xs uppercase tracking-widest">Mitoverso</span></label>
@@ -16459,6 +16486,7 @@ ${startDateWarning}
                   Copiar emails activos + mantenimiento ({getActiveStudentEmails().length})
                 </button>
                 <button type="button" onClick={() => setServiceStudentModal(true)} className="mt-3 ml-0 sm:ml-2 inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-[10px] font-black uppercase tracking-widest shadow-sm transition-colors"><PlusCircle className="w-4 h-4"/> Alta solo servicios</button>
+                <AdminContactSyncButton user={user}/>
               </div>
 
               <div className="flex flex-col sm:flex-row gap-3 items-center">

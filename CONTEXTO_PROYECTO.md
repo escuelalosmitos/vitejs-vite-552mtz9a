@@ -284,8 +284,24 @@ El 15 de diciembre se verificó la publicación de las reglas `b8f56870-272c-4c5
 
 ## Proyección de BI, detalle de clases y panel docente — 16 de diciembre de 2026
 
-Cambios preparados en local, pendientes de publicar. Todo el BI y su informe descargable comparten una fecha de referencia dentro del mes siguiente. El valor inicial es el último día del mes. Los importes son estimaciones mensuales según las cuotas activas en esa fecha. El Semáforo abre la ficha de detalle por ruta de clase y muestra los movimientos del mes en la proyección, con su estado confirmado o pendiente.
+Todo el BI y su informe descargable comparten una fecha de referencia dentro del mes siguiente. El valor inicial es el último día del mes. Los importes son estimaciones mensuales según las cuotas activas en esa fecha. El Semáforo abre la ficha de detalle por ruta de clase y muestra los movimientos del mes en la proyección, con su estado confirmado o pendiente.
 
 Clases Globales consulta las recuperaciones confirmadas de la fecha elegida y las presenta separadas de las plazas fijas. El detalle también muestra fechas de incorporación y baja, mantenimiento, recolocaciones y avisos de ausencia. La vista por salas aplica la simulación hasta el día elegido.
 
 El panel docente tiene una cabecera compacta y permite ver las tareas de la clase por tarea o por alumno. Desde la vista individual se puede pasar una tarea a Repaso o devolverla a Pendientes. Las conseguidas empiezan plegadas. Las anotaciones internas de clase se abren desde un icono y se guardan en `privateNotes/internal` bajo la clase. Las reglas permiten acceder a Administración y al profesorado autorizado para la clase.
+
+La mejora local de Tareas asignadas añade **Abrir** en las vistas Por tarea y Por alumno, también para las tareas conseguidas con recurso. Los archivos protegidos se abren con la sesión de Mi seguimiento y la ruta de la clase. Para los enlaces externos válidos se usa una pestaña aparte. La lista muestra Abrir junto a las acciones existentes.
+
+El 16 de diciembre se publicó el [PR 20](https://github.com/escuelalosmitos/vitejs-vite-552mtz9a/pull/20) en el commit `712b3cb4446241786b964dda9316c3e1fc7a2a65`. Vercel sirvió la versión nueva en el dominio del portal. Firebase activó las reglas de las anotaciones a las 11:01. Su contenido coincidía con el validado en 60 pruebas del emulador. En producción se comprobó el selector de BI con el 4 de enero, el detalle de una clase, la lectura del panel privado desde Administración y la respuesta pública del catálogo de plazas.
+
+## Teléfonos del CRM y Google Contactos
+
+Implementación local. El alta desde una clase, la reactivación de un grupo con un alumno nuevo y el alta solo servicios permiten guardar un teléfono opcional. Se reutiliza el formato internacional de la ficha del CRM. La ficha y el teléfono se guardan por el mismo ID en un lote, con la plaza cuando se crea desde una clase. El teléfono sigue en `artifacts/default-app-id/roleData/studentContacts/entries/{studentId}`.
+
+Alumnos CRM tiene un botón **Sincronizar con Google Contactos**, con el mismo uso manual que el publicador de las clases para la web. Guardar un teléfono registra el cambio privado. Solo al pulsar el botón se consultan altas y cambios de teléfono marcados desde el CRM, a través de `POST /api/agenda-contactos` en Vercel. Una pulsación posterior permite repetir un fallo transitorio. El servidor comprueba la sesión de Admin, usa la federación OIDC de Vercel para Firestore y una autorización OAuth distinta para la cuenta de Google del móvil. Mantiene el recurso de Google por ID de alumno en `googleContactSync/{studentId}`. Las fichas muestran el resultado y los casos en revisión. El vínculo y el control de la cuenta solo se escriben desde servidor.
+
+Al crear el contacto se envían su nombre y su teléfono. La corrección de un contacto vinculado modifica únicamente el número, conservando el resto de la ficha de Google y usando el etag de la fuente Contactos. Un número compartido, varias coincidencias o un contacto modificado fuera del CRM pueden requerir revisión. Si se pierde la respuesta de una creación, la función busca el resultado antes de vincularlo. Si Google sigue sin mostrar un resultado identificable, el trabajo acaba en revisión sin repetir el alta a ciegas.
+
+Pasaron la compilación, 301 pruebas de aplicación, 61 pruebas de reglas y 12 de sincronización manual contra Firestore emulado y una agenda ficticia. Se comprobó que guardar una ficha no crea un trabajo, que volver a pulsar no duplica el contacto y que una corrección conserva el ID de Google. También se verificaron los reintentos, los números compartidos y el rechazo de sesiones ajenas a Admin.
+
+Quedan fuera la carga masiva, los borrados en Google y el envío de WhatsApp. Un plugin privado de Codex para consulta y reintentos autenticados queda como posible ampliación. Siguen pendientes la autorización OAuth de la cuenta del móvil, la publicación de las reglas y el portal y la prueba con un contacto piloto. Los pasos están en `DESPLIEGUE_SEGURO.md`.

@@ -896,13 +896,19 @@ test('el profesorado asigna, corrige destinatarios y retira tareas nuevas durant
   const newTasks = initial.tasks.filter(task => task.edit);
   assert.deepEqual(newTasks.map(task => [task.id, task.title, task.students]), [
     [classTaskId, 'Practicar', [{ id: 'alumno', archived: false }, { id: 'otro', archived: false }]],
-    [personalId, 'Hoja nueva', [{ id: 'alumno', archived: false }]]
+    [personalId, 'Hoja nueva', [{ id: 'alumno', archived: false, hasProtectedResource: true }]]
   ]);
+  assert.doesNotMatch(JSON.stringify(initial), /archivo-nuevo|fileId|driveProof/);
+  const teacherMedia = { classPath: active, studentId: 'alumno', entryId: personalId };
+  assert.equal(await (await send('teacher', teacherMedia, 'GET')).text(), '%PDF-1.7 archivo-nuevo');
+  assert.equal((await send('unrelated', teacherMedia, 'GET')).status, 403);
+  assert.equal((await send('teacher', { ...teacherMedia, studentId: 'otro' }, 'GET')).status, 403);
   assert.equal(newTasks[0].edit.notes, 'Dos vueltas');
   assert.match(newTasks[1].edit.version, /^[a-f0-9]{64}$/);
   const individualImport = initial.tasks.find(task => task.id === legacy.id);
   assert.equal(individualImport?.title, 'Hoja anterior');
-  assert.deepEqual(individualImport.students, [{ id: 'alumno', archived: false }]);
+  assert.deepEqual(individualImport.students, [{ id: 'alumno', archived: false, hasProtectedResource: true }]);
+  assert.equal(await (await send('teacher', { ...teacherMedia, entryId: legacy.id }, 'GET')).text(), '%PDF-1.7 protegida');
   assert.equal(individualImport.edit, undefined);
   assert.deepEqual(await (await send('teacher', archiveGroup)).json(), { count: 1 });
   assert.deepEqual(await (await send('teacher', archiveGroup)).json(), { count: 1 });
@@ -988,6 +994,11 @@ test('el profesorado asigna, corrige destinatarios y retira tareas nuevas durant
   assert.deepEqual(await (await send('teacher', withdrawFromCurrentClass)).json(), { count: 1 });
   assert.equal((await list('another-pupil', 'otro')).entries.some(entry => entry.id === classTaskId), false);
   assert.ok((await list('school-pupil', 'alumno', false, transfer)).entries.some(entry => entry.id === classTaskId));
+
+  const externalUrl = 'https://example.test/ejercicio';
+  assert.equal((await send('teacher', { ...targeted, requestId: 'enlace', url: externalUrl, targetStudentIds: ['otro'] })).status, 201);
+  const external = (await managed()).tasks.find(task => task.id === 'elia~grupo~enlace');
+  assert.deepEqual(external.students, [{ id: 'otro', archived: false, externalUrl }]);
 
   student.globalStatus = 'baja';
   assert.equal((await send('school-pupil', { ...media, entryId: legacy.id }, 'GET')).status, 403);

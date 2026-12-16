@@ -11,6 +11,7 @@ import { getStorage } from 'firebase/storage';
 import TeacherPortal from './components/TeacherPortal.jsx';
 import StudentPortal from './components/StudentPortal.jsx';
 import AdminPortal from './components/AdminPortal.jsx'; 
+import HeartachePractice from './components/HeartachePractice.jsx';
 import { closeFollowupFileSession, learningFollowupEnabled } from './components/learningFollowupClient.js';
 
 // --- CONFIGURACIÓN DE FIREBASE ---
@@ -434,6 +435,11 @@ export default function App() {
 
   const isPaco = accessRole === 'admin';
   const isTeacher = accessRole === 'teacher' || accessRole === 'admin';
+
+  const practice = new URLSearchParams(window.location.search);
+  if (isPaco && practice.get('practica') === 'heartache') {
+    return <HeartachePractice user={user} fileId={practice.get('f') || ''} />;
+  }
 
   if (isPaco && viewMode === 'admin') {
     return (

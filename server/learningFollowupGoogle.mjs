@@ -162,23 +162,13 @@ export function firebaseTokenVerifier(project, fetchCertificates = fetch) {
   };
 }
 
-export function googleLearningHandler(env, { checkCopies = false } = {}) {
-  const project = env.LEARNING_GCP_PROJECT_ID;
+export function createLearningGoogleClient(env, requestedScopes) {
   const projectNumber = env.LEARNING_GCP_PROJECT_NUMBER;
   const pool = env.LEARNING_GCP_POOL;
   const provider = env.LEARNING_GCP_PROVIDER;
   const identity = env.LEARNING_SERVICE_ACCOUNT;
-  const pilotStudentId = env.LEARNING_PILOT_STUDENT_ID;
-  const pilotClassPath = env.LEARNING_PILOT_CLASS_PATH;
-  const pilotFileId = env.LEARNING_PILOT_FILE_ID;
-  const previewOnly = pilotClassPath !== undefined || pilotFileId !== undefined;
-  const migration = env.LEARNING_CLASS_MIGRATION === undefined ? undefined : readClassMigration(env.LEARNING_CLASS_MIGRATION);
-  if (![project, projectNumber, pool, provider].every(value => value && identifier.test(value))
-    || (pilotStudentId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(pilotStudentId))
+  if (![projectNumber, pool, provider].every(value => value && identifier.test(value))
     || !/^[\w-]+@[\w.-]+\.iam\.gserviceaccount\.com$/.test(identity || '')) return null;
-  if (previewOnly && (env.VERCEL_ENV !== 'preview' || !pilotStudentId || !identifier.test(pilotFileId || '')
-    || !/^artifacts\/default-app-id\/users\/[\w-]+\/recurringClasses\/[\w-]+$/.test(pilotClassPath || ''))) return null;
-  if (migration === null || (migration && (previewOnly || env.VERCEL_ENV !== 'production'))) return null;
 
   const audience = `//iam.googleapis.com/projects/${projectNumber}/locations/global/workloadIdentityPools/${pool}/providers/${provider}`;
   const authClient = ExternalAccountClient.fromJSON({
@@ -187,10 +177,10 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
     token_url: 'https://sts.googleapis.com/v1/token',
     service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${identity}:generateAccessToken`,
     subject_token_supplier: { getSubjectToken: () => getVercelOidcToken() },
-    scopes: previewOnly || migration ? ['https://www.googleapis.com/auth/drive.readonly'] : scopes
+    scopes: requestedScopes
   });
 
-  async function google(url, { method = 'GET', body, range, signal, ...options } = {}) {
+  return async (url, { method = 'GET', body, range, signal, ...options } = {}) => {
     const { token } = await authClient.getAccessToken();
     if (!token) throw new Error('Missing service access token');
     return fetch(url, {
@@ -202,7 +192,24 @@ export function googleLearningHandler(env, { checkCopies = false } = {}) {
       },
       body: body ? JSON.stringify(body) : undefined
     });
-  }
+  };
+}
+
+export function googleLearningHandler(env, { checkCopies = false } = {}) {
+  const project = env.LEARNING_GCP_PROJECT_ID;
+  const identity = env.LEARNING_SERVICE_ACCOUNT;
+  const pilotStudentId = env.LEARNING_PILOT_STUDENT_ID;
+  const pilotClassPath = env.LEARNING_PILOT_CLASS_PATH;
+  const pilotFileId = env.LEARNING_PILOT_FILE_ID;
+  const previewOnly = pilotClassPath !== undefined || pilotFileId !== undefined;
+  const migration = env.LEARNING_CLASS_MIGRATION === undefined ? undefined : readClassMigration(env.LEARNING_CLASS_MIGRATION);
+  if (!project || !identifier.test(project) || (pilotStudentId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(pilotStudentId))) return null;
+  if (previewOnly && (env.VERCEL_ENV !== 'preview' || !pilotStudentId || !identifier.test(pilotFileId || '')
+    || !/^artifacts\/default-app-id\/users\/[\w-]+\/recurringClasses\/[\w-]+$/.test(pilotClassPath || ''))) return null;
+  if (migration === null || (migration && (previewOnly || env.VERCEL_ENV !== 'production'))) return null;
+
+  const google = createLearningGoogleClient(env, previewOnly || migration ? ['https://www.googleapis.com/auth/drive.readonly'] : scopes);
+  if (!google) return null;
 
   const documents = `projects/${project}/databases/(default)/documents`;
   const database = `https://firestore.googleapis.com/v1/${documents}`;

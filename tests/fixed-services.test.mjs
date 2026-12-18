@@ -7,6 +7,7 @@ import * as utils from '../src/components/fixedServicesUtils.js';
 import * as locker from '../src/components/mitolockerContractUtils.js';
 import { describeCancellation } from '../src/components/schoolWorkflowUtils.js';
 import { classRosterMovements } from '../src/components/classRosterTimeline.js';
+import { calculateBiExpenses } from '../src/components/biExpenses.js';
 const sources = await Promise.all(['AdminPortal.jsx', 'StudentPortal.jsx', '../App.jsx'].map(name => readFile(`src/components/${name}`, 'utf8')));
 const asts = sources.map(source => parse(source, {ecmaVersion:'latest',sourceType:'module',range:true,ecmaFeatures:{jsx:true}}));
 function expression(index, name) {
@@ -288,6 +289,7 @@ function biContext(gestiones=[]) {
   return {...utils, cleanInstrumentName, instrumentNameKey, defaultInstrumentos: [], console,todayStr:'2026-11-04',currentMonthStartStr:'2026-11-01',currentMonthEndStr:'2026-11-30',
     temporaryRelocations:[],temporaryClassChanges:[],isPunctualClass:()=>false,isFixedClassStudent:()=>true,isStudentClassCommittedOnDate:()=>true,hasStudentClassEndedBeforeDate:()=>false,getStudentClassStartDate:()=>'',getStudentClassEndDate:()=>'',isPendingClassStartEntry:()=>false,getClassCenterName:()=> 'Reus',centerNamesForReporting:['Reus'],settings:{gastosFijos:{}},centers:[],gestiones,
     normalizeGestionDateString:value=>value,normalizeTeacherKey:value=>String(value).toLowerCase(),getOfficialTeacherName:value=>value,
+    calculateBiExpenses, centerExpenses: {},
     MAINTENANCE_MONTHLY_FEE:15,BI_WEEKS_PER_MONTH:4.33,
     EXTRA_SERVICE_CONFIG_BY_TYPE:{alta_mitobox:{monthlyFee:35},alta_mitoverso:{monthlyFee:15}}
   };
@@ -297,6 +299,70 @@ test('BI real incorpora exclusivos a ingresos y mantiene compartidos gratuitos e
   const result=calculate({classesSnapshot:biClasses,studentsSnapshot:[profile,{...profile,id:'s2',hasMitobox:false,hasMitoverso:false,mitolockerMode:'compartido'}]});
   assert.equal(result.ingresosMitolocker,5);assert.equal(result.alumnosMitolockerCompartido,1);assert.equal(result.alumnosMitolockerExclusivo,1);
   assert.equal(result.ingresosExtras,55);assert.equal(result.totalIngresos,55);assert.equal(result.beneficioNeto,55);
+});
+
+test('el BI descuenta cada gasto una sola vez y cambia el reparto con los ingresos proyectados', () => {
+  const context = biContext();
+  context.centers = [
+    { id: 'tarragona', name: 'Tarragona', status: 'active', fixedMonthlyCost: 900 },
+    { id: 'reus', name: 'Reus', status: 'active', fixedMonthlyCost: 40 },
+    { id: 'cerrada', name: 'Cerrada', status: 'inactive', fixedMonthlyCost: 999 }
+  ];
+  context.centerExpenses = { tarragona: [
+    { id: 'alquiler', name: 'Alquiler', amount: 80.25 },
+    { id: 'luz', name: 'Luz', amount: 19.75 }
+  ] };
+  context.centerNamesForReporting = context.centers.map(center => center.name);
+  context.getClassCenterName = row => row.sede;
+  context.settings.gastosFijos = { global: 200 };
+  context.getStudentClassStartDate = entry => entry.classStartDate || '';
+  const calculate = load(0, 'buildBusinessIntelligence', context);
+  const classesSnapshot = [
+    { id: 't', teacher: 'Paco', sede: 'Tarragona', cuotaBase: 300, students: [{ id: 's1' }] },
+    { id: 'r', teacher: 'Paco', sede: 'Reus', cuotaBase: 200, students: [{ id: 's2' }] },
+    { id: 'r2', teacher: 'Paco', sede: 'Reus', cuotaBase: 100, students: [{ id: 's3', classStartDate: '2026-12-04' }] }
+  ];
+  const studentsSnapshot = [{ id: 's1', hasMitobox: true }];
+  const current = calculate({ classesSnapshot, studentsSnapshot });
+  const projected = calculate({ classesSnapshot, studentsSnapshot, referenceDate: '2026-12-20',
+    periodStart: '2026-12-01', periodEnd: '2026-12-31', mode: 'proyeccion_pendientes' });
+
+  assert.equal(current.porSede.Tarragona.gastosPropios, 100);
+  assert.equal(current.porSede.Reus.gastosPropios, 40);
+  assert.equal(current.porSede.Cerrada.gastosPropios, 0);
+  assert.equal(current.porSede.Tarragona.margenPropio, 200);
+  assert.equal(current.porSede.Tarragona.gastosCompartidos, 120);
+  assert.equal(current.porSede.Tarragona.resultadoTrasCompartidos, 80);
+  assert.equal(current.porSede.Reus.gastosCompartidos, 80);
+  assert.equal(projected.porSede.Tarragona.gastosCompartidos, 100);
+  assert.equal(projected.porSede.Reus.gastosCompartidos, 100);
+  assert.equal(projected.porSede.Reus.resultadoTrasCompartidos, 160);
+  for (const result of [current, projected]) {
+    assert.equal(result.totalFijos, 340);
+    assert.equal(result.ingresosExtras, 35);
+    const resultsByCenter = Object.values(result.porSede).reduce((sum, center) => sum + center.resultadoTrasCompartidos, 0);
+    assert.equal(result.beneficioNeto, result.totalIngresos - result.costeTotalProfesores - 340);
+    assert.equal(result.beneficioNeto, resultsByCenter + result.ingresosExtras);
+  }
+});
+
+test('un periodo sin ingresos conserva el gasto compartido en el global y una sede puede vaciar sus partidas', () => {
+  const center = { id: 'reus', name: 'Reus', status: 'active', fixedMonthlyCost: 50 };
+  const costs = calculateBiExpenses({ Reus: { ingresos: 0, costesProf: 20 } }, [center], { reus: [] }, 35);
+  assert.equal(costs.gastosPropiosTotal, 0);
+  assert.equal(costs.gastosCompartidosSinRepartir, 35);
+  assert.equal(costs.totalFijos, 35);
+  assert.equal(costs.porSede.Reus.margenPropio, -20);
+  assert.equal(costs.porSede.Reus.resultadoTrasCompartidos, -20);
+});
+
+test('el reparto de céntimos suma el importe exacto y no usa sedes sin ingresos', () => {
+  const rows = Object.fromEntries(['Reus', 'Tarragona', 'Vila-seca', 'Sin ingresos'].map((name, index) =>
+    [name, { ingresos: index === 3 ? 0 : 100, costesProf: 10 }]));
+  const result = calculateBiExpenses(rows, [], {}, 0.02);
+  const shares = Object.values(result.porSede).map(center => center.gastosCompartidos);
+  assert.deepEqual(shares, [0.01, 0.01, 0, 0]);
+  assert.equal(shares.reduce((sum, amount) => sum + amount, 0), result.totalFijos);
 });
 
 test('el BI agrupa variantes heredadas de una asignatura bajo el nombre del catálogo', () => {

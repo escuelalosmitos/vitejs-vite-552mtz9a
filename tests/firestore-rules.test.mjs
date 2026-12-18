@@ -628,18 +628,19 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       await assertSucceeds(setDoc(doc(student, ROOT, 'gestiones', 'aviso-formato-antiguo'), notice));
     });
 
-    await t.test('contactos, inventario Mitolocker, revisiones y detalles de rentabilidad son privados de Admin', async () => {
+    await t.test('contactos, inventario Mitolocker, revisiones, gastos y detalles de rentabilidad son privados de Admin', async () => {
       const admin = authenticated(testEnv, ADMIN);
       const student = authenticated(testEnv, STUDENT);
       const teacher = authenticated(testEnv, TEACHER);
       for (const suffix of [`roleData/studentContacts/entries/${STUDENT.id}`, 'roleData/mitolockerInventory/entries/test',
-        'gestionPrivateNotes/test', 'gestionPrivateNotes/test/revisions/uno']) {
+        'roleData/centerExpenses', 'gestionPrivateNotes/test', 'gestionPrivateNotes/test/revisions/uno']) {
         const path = `${ROOT}/${suffix}`;
         await assertSucceeds(setDoc(doc(admin, path), { details: 'Apunte interno de prueba' }));
         await assertSucceeds(getDoc(doc(admin, path)));
         await assertFails(getDoc(doc(student, path)));
         await assertFails(getDoc(doc(teacher, path)));
         await assertFails(setDoc(doc(student, path), { details: 'Otro texto' }));
+        await assertFails(setDoc(doc(teacher, path), { details: 'Otro texto' }));
       }
     });
 

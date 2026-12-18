@@ -294,6 +294,12 @@ La mejora local de Tareas asignadas añade **Abrir** en las vistas Por tarea y P
 
 El 16 de diciembre se publicó el [PR 20](https://github.com/escuelalosmitos/vitejs-vite-552mtz9a/pull/20) en el commit `712b3cb4446241786b964dda9316c3e1fc7a2a65`. Vercel sirvió la versión nueva en el dominio del portal. Firebase activó las reglas de las anotaciones a las 11:01. Su contenido coincidía con el validado en 60 pruebas del emulador. En producción se comprobó el selector de BI con el 4 de enero, el detalle de una clase, la lectura del panel privado desde Administración y la respuesta pública del catálogo de plazas.
 
+## Gastos por sede en Economía y BI
+
+Configuración → Economía permite registrar partidas mensuales por sede. El detalle se guarda en `roleData/centerExpenses`, accesible solo a Administración. Las sedes sin partidas guardadas mantienen el importe fijo anterior como partida editable. Las que tengan partidas guardadas usan su suma, incluso si se han retirado todas. Los gastos locales se contabilizan para las sedes activas.
+
+El BI y el informe descargable muestran el margen tras los costes docentes y los gastos propios, la parte de gastos compartidos imputada y el resultado tras imputarla. El reparto usa los ingresos de clases y de mantenimiento de cada sede en el periodo de la vista, incluido el escenario proyectado. Los ingresos de Extras siguen en el global. Si ninguna sede tiene ingresos, los gastos compartidos quedan sin repartir y figuran íntegros en el global. El resumen resta una vez los gastos propios y una vez los compartidos. Las fotos mensuales conservan el desglose al guardarse. Los cierres anteriores sin ese dato muestran las cifras históricas disponibles.
+
 ## Teléfonos del CRM y Google Contactos
 
 Implementación local. El alta desde una clase, la reactivación de un grupo con un alumno nuevo y el alta solo servicios permiten guardar un teléfono opcional. Se reutiliza el formato internacional de la ficha del CRM. La ficha y el teléfono se guardan por el mismo ID en un lote, con la plaza cuando se crea desde una clase. El teléfono sigue en `artifacts/default-app-id/roleData/studentContacts/entries/{studentId}`.

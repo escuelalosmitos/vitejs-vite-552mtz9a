@@ -104,12 +104,19 @@
   #form-container .promotion-toggle{ display:flex; align-items:center; gap:12px; color:#fff; font-size:15px; line-height:1.4; }
   #form-container .promotion-toggle input{ width:24px; height:24px; flex-shrink:0; accent-color:#0ea5e9; cursor:pointer; }
   #form-container option[data-promotion]{ color:#b91c1c; }
+  #form-container #schedule-label{ margin:16px 0 6px; font-weight:800; font-size:14px; }
   #form-container #promotion-turn-picker{ margin-bottom:8px; }
-  #form-container #promotion-turn-picker summary{ padding:12px; border:1px solid #d1d5db; border-radius:12px; font-size:14px; cursor:pointer; }
-  #form-container #promotion-turn-picker[hidden]{ display:none; }
-  #form-container #promotion-turn-options{ display:grid; gap:6px; padding:6px; border:1px solid #d1d5db; border-radius:12px; max-height:320px; overflow:auto; }
-  #form-container .turn-option{ display:grid; gap:3px; margin:0; text-align:left; color:var(--mitos-ink); background:#f6f8fb; border:1px solid #111; }
-  #form-container .turn-option:focus-visible, #form-container #promotion-turn-picker summary:focus-visible{ outline:2px solid #0369a1; outline-offset:2px; }
+  #form-container #promotion-turn-picker[hidden], #form-container #turn-start-controls[hidden], #form-container #turn-start-empty[hidden], #form-container #horario[hidden]{ display:none; }
+  #form-container #turn-start-filter{ display:grid; grid-template-columns:.7fr 1fr 1.15fr; gap:2px; padding:2px; border:1px solid #d1d5db; border-radius:10px; background:#f3f5f8; }
+  #form-container #turn-start-filter button{ margin:0; min-height:44px; padding:5px 3px; border-radius:7px; background:transparent; color:var(--mitos-ink); font-size:13px; font-weight:720; white-space:nowrap; }
+  #form-container #turn-start-filter button[aria-pressed="true"]{ background:#0f172a; color:white; }
+  #form-container #turn-start-help{ margin:7px 0 10px; font-size:13px; }
+  #form-container #promotion-turn-options{ display:grid; gap:6px; }
+  #form-container .turn-option{ display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:baseline; gap:2px 6px; padding:8px 9px; margin:0; text-align:left; color:var(--mitos-ink); background:var(--mitos-white); border:1px solid #111; border-radius:10px; }
+  #form-container .turn-option[aria-pressed="true"]{ background:#e9f7fe; border-color:#0369a1; box-shadow:inset 0 0 0 1px #0369a1; }
+  #form-container .turn-option:focus-visible, #form-container #turn-start-filter button:focus-visible{ outline:2px solid #0369a1; outline-offset:2px; }
+  #form-container .turn-option small{ grid-column:1 / -1; }
+  #form-container .turn-option .turn-price{ grid-column:2; grid-row:1; white-space:nowrap; }
   #form-container .turn-option small{ font-weight:600; }
   #form-container .turn-promotion{ color:#b91c1c; }
   #form-container .turn-promotion del{ color:#475569; }
@@ -136,12 +143,20 @@
   <select id="instrumento" disabled><option value="">-- Selecciona --</option></select>
   <p id="shared-instrument-note" class="helper" style="display:none;" aria-live="polite"></p>
 
-  <label for="horario" id="schedule-label">3. Elige horario</label>
-  <select id="horario" disabled><option value="">-- Selecciona --</option></select>
-  <details id="promotion-turn-picker" hidden>
-    <summary id="promotion-turn-summary" aria-labelledby="schedule-label promotion-turn-text"><span id="promotion-turn-text">Selecciona un horario</span></summary>
+  <p id="schedule-label">3. Elige horario</p>
+  <select id="horario" aria-labelledby="schedule-label" disabled hidden><option value="">-- Selecciona --</option></select>
+  <div id="turn-start-controls" hidden>
+    <div id="turn-start-filter" role="group" aria-label="Tipo de incorporación">
+      <button type="button" id="turn-start-all" aria-pressed="true">Todos</button>
+      <button type="button" id="turn-start-now" aria-pressed="false">Empezar ya</button>
+      <button type="button" id="turn-start-wait" aria-pressed="false">En formación</button>
+    </div>
+    <p id="turn-start-help" class="helper" aria-live="polite">Todos los turnos disponibles, actuales y futuros.</p>
+    <p id="turn-start-empty" class="helper" role="status" hidden></p>
+  </div>
+  <div id="promotion-turn-picker" hidden>
     <div id="promotion-turn-options" role="group" aria-labelledby="schedule-label"></div>
-  </details>
+  </div>
   <p id="promotion-empty-turns" class="helper" role="status" style="display:none;">En esta selección, los turnos tienen su tarifa habitual.</p>
   <p id="shared-selection-status" class="helper" role="status"></p>
 
@@ -384,6 +399,12 @@
   let promotionOptOut = false;
   let lastPromotionChoicesKey = '';
   let sharedSelectionResolved = false;
+  let startFilter = 'all';
+  const startFilterHelp = {
+    all: 'Todos los turnos disponibles, actuales y futuros.',
+    now: 'Turnos en marcha a los que puedes incorporarte ya.',
+    wait: 'Apúntate a la lista de espera mientras se reúne el mínimo de alumnos para empezar.'
+  };
 
   // Utilidades
   function setStatus(text, state='loading'){
@@ -487,34 +508,53 @@
     }
   }
 
+  function matchesStartFilter(turn, mode = startFilter){
+    if (mode === 'all') return true;
+    if (mode === 'wait') return turn.autoAdvanceStartDate;
+    const offer = promotionQuote(turn);
+    return !turn.autoAdvanceStartDate && (!turn.inicio || daysUntil(turn.inicio) <= 0) && !(offer.eligible && offer.campaign.intakeMonth);
+  }
+
   function renderPromotionTurnPicker(rows, instrument){
     const select = document.getElementById('horario');
     const picker = document.getElementById('promotion-turn-picker');
-    const summary = document.getElementById('promotion-turn-summary');
     const list = document.getElementById('promotion-turn-options');
-    const show = rows.length > 0;
-    picker.hidden = !show;
-    select.hidden = show;
-    picker.open = false;
+    const visible = rows.filter(turn => matchesStartFilter(turn));
+    document.getElementById('turn-start-controls').hidden = !instrument;
+    for (const mode of Object.keys(startFilterHelp)) document.getElementById(`turn-start-${mode}`).setAttribute('aria-pressed', String(mode === startFilter));
+    const help = document.getElementById('turn-start-help');
+    if (help.textContent !== startFilterHelp[startFilter]) help.textContent = startFilterHelp[startFilter];
+    const empty = document.getElementById('turn-start-empty');
+    empty.hidden = !instrument || visible.length > 0;
+    if (!empty.hidden) empty.textContent = startFilter === 'now' ? 'No hay plazas para empezar ya.' :
+      startFilter === 'wait' ? 'No hay grupos en formación.' : 'No hay horarios para esta selección.';
+    select.hidden = true;
+    picker.hidden = visible.length === 0;
     list.innerHTML = '';
-    document.getElementById('promotion-turn-text').textContent = 'Selecciona un horario';
-    if (!show) return;
 
     const buttons = [];
-    for (const turn of rows) {
+    for (const turn of visible) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'turn-option';
-      const heading = document.createElement('span');
-      heading.textContent = `${turn.horario} · ${turn.maxCap === 1 ? 'Particular' : `Grupo de ${turn.maxCap}`} · ${turn.plazas} ${turn.plazas === 1 ? 'plaza libre' : 'plazas libres'}`;
+      button.dataset.selectionId = turn.selectionId;
+      button.setAttribute('aria-pressed', String(select.value === turn.selectionId));
+      const heading = document.createElement('strong');
+      heading.textContent = turn.horario;
       button.appendChild(heading);
       const start = document.createElement('small');
-      if (turn.inicio && (turn.autoAdvanceStartDate || daysUntil(turn.inicio) > 0)) {
+      const groupOffer = promotionQuote(turn);
+      if (groupOffer.eligible && groupOffer.campaign.intakeMonth) {
+        start.textContent = `Incorporación prevista en ${promo.monthLabel(groupOffer.campaign.intakeMonth)}`;
+      } else if (turn.inicio && (turn.autoAdvanceStartDate || daysUntil(turn.inicio) > 0)) {
         start.textContent = `Inicio previsto ${fmtDateShort(turn.inicio)}`;
       } else {
         start.textContent = turn.autoAdvanceStartDate ? 'Inicio previsto por confirmar' : 'Incorporación inmediata';
       }
       button.appendChild(start);
+      const places = document.createElement('small');
+      places.textContent = `${turn.maxCap === 1 ? 'Particular' : `Grupo de ${turn.maxCap}`} · ${turn.plazas} ${turn.plazas === 1 ? 'plaza libre' : 'plazas libres'}`;
+      button.appendChild(places);
       const offers = promotionalTurnQuotes(turn, instrument);
       for (const offer of offers) {
         const detail = document.createElement('small');
@@ -535,6 +575,7 @@
       }
       if (!offers.length && turn.precio) {
         const standard = document.createElement('small');
+        standard.className = 'turn-price';
         standard.textContent = turn.precio;
         button.appendChild(standard);
       }
@@ -548,26 +589,36 @@
       button.addEventListener('click', () => {
         select.value = turn.selectionId;
         select.dispatchEvent(new Event('change'));
-        picker.open = false;
-        summary.focus();
+
       });
       buttons.push(button);
       list.appendChild(button);
     }
   }
 
-  document.getElementById('promotion-turn-picker').addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
-    document.getElementById('promotion-turn-picker').open = false;
-    document.getElementById('promotion-turn-summary').focus();
+  for (const mode of Object.keys(startFilterHelp)) document.getElementById(`turn-start-${mode}`).addEventListener('click', () => {
+    startFilter = mode;
+    const school = document.getElementById('escuela').value;
+    const instrument = document.getElementById('instrumento').value;
+    const select = document.getElementById('horario');
+    const rows = horariosDisponibles(school, instrument);
+    const selected = rows.find(turn => turn.selectionId === select.value);
+    if (selected && !matchesStartFilter(selected)) {
+      select.value = '';
+      select.dispatchEvent(new Event('change'));
+      localStorage.setItem(LS_SEL_KEY, JSON.stringify({ escuela: school, instrumento: instrument, selectionId: '' }));
+    }
+    renderPromotionTurnPicker(rows, instrument);
   });
 
   function refreshPromotionChoices(){
     const selected = document.getElementById('horario').value;
     const openingMode = selectedOpeningMode;
+    const existing = datos.find(turn => turn.selectionId === selected);
+    if (existing && !matchesStartFilter(existing)) startFilter = 'all';
     rebuildHorarios();
     const select = document.getElementById('horario');
-    if ([...select.options].some(option => option.value === selected)){
+    if (selected && [...select.options].some(option => option.value === selected)){
       select.value = selected;
       selectedOpeningMode = openingMode;
       const fila = datos.find(d => d.selectionId === selected);
@@ -789,8 +840,14 @@
         ));
         if (savedOption){
           selectedOpeningMode = saved.openingMode === 'private' ? 'private' : 'wait';
+          const selected = datos.find(row => row.selectionId === savedOption.value);
+          if (selected && !matchesStartFilter(selected)) {
+            startFilter = 'all';
+            rebuildHorarios();
+            selectedOpeningMode = saved.openingMode === 'private' ? 'private' : 'wait';
+          }
           horSel.value = savedOption.value;
-          renderSelectedClass(datos.find(row => row.selectionId === savedOption.value));
+          renderSelectedClass(selected);
           restored = true;
         }
       }
@@ -917,7 +974,9 @@
     const badges = document.getElementById("summaryBadges");
     const choice = document.getElementById("opening-choice");
     const continueButton = document.getElementById("continuar");
-    document.getElementById('promotion-turn-text').textContent = fila?.horario || 'Selecciona un horario';
+    for (const option of document.getElementById('promotion-turn-options').children) {
+      option.setAttribute('aria-pressed', String(option.dataset.selectionId === selectionId));
+    }
 
     if (!fila){
       resetCampaignSelection();

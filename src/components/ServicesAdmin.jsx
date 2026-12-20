@@ -102,33 +102,65 @@ const emptySession = (centers = [], config = {}) => {
   };
 };
 
-function MitoversoRoster({ students = [] }) {
+export function ExtraServiceRoster({ service, students, onChangeService }) {
+  const name = service === 'mitobox' ? 'Mitobox' : 'Mitoverso';
+  const flag = service === 'mitobox' ? 'hasMitobox' : 'hasMitoverso';
   const [search, setSearch] = useState('');
-  const roster = useMemo(() => students
-    .filter(student => student.hasMitoverso === true)
-    .filter(student => `${student.name || ''} ${student.email || ''}`.toLowerCase().includes(search.toLowerCase()))
-    .sort((left, right) => String(left.name || '').localeCompare(String(right.name || ''), 'es')),
-  [students, search]);
+  const [studentId, setStudentId] = useState('');
+  const [pendingId, setPendingId] = useState('');
+  const [message, setMessage] = useState(null);
+  const { active, available } = useMemo(() => {
+    const eligible = students.filter(student => student.globalStatus !== 'baja')
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'es'));
+    return { active: eligible.filter(student => student[flag] === true), available: eligible.filter(student => student[flag] !== true) };
+  }, [students, flag]);
+  const needle = search.trim().toLocaleLowerCase('es');
+  const visible = active.filter(student => `${student.name || ''} ${student.alias || ''} ${student.email || ''}`.toLocaleLowerCase('es').includes(needle));
 
-  return (
-    <div className="space-y-5">
-      <div className="bg-white border border-zinc-200 rounded-3xl p-6 shadow-sm">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div><h3 className="text-xl font-black uppercase tracking-tight">Alumnos de Mitoverso</h3><p className="text-sm font-medium text-zinc-500 mt-1">Listado centralizado de accesos activos.</p></div>
-          <span className="px-4 py-2 rounded-xl bg-indigo-100 text-indigo-800 text-xs font-black uppercase tracking-widest">{roster.length} activos</span>
-        </div>
-        <div className="relative mt-5"><Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-zinc-400"/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Buscar por nombre o correo" className="w-full pl-11 pr-4 py-3 bg-zinc-50 border-2 border-zinc-200 rounded-xl font-bold outline-none focus:border-indigo-500"/></div>
-      </div>
-      <div className="bg-white border border-zinc-200 rounded-3xl overflow-hidden shadow-sm">
-        {roster.length === 0 ? <p className="p-10 text-center text-xs font-black uppercase tracking-widest text-zinc-400">No hay usuarios activos con este filtro.</p> : roster.map(student => (
-          <div key={student.id} className="p-4 border-b last:border-b-0 border-zinc-100 flex items-center justify-between gap-4">
-            <div><p className="font-black text-slate-900">{student.name || 'Sin nombre'}</p><p className="text-xs font-bold text-zinc-400 mt-1">{student.email || 'Sin correo'}</p></div>
-            <span className="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-[9px] font-black uppercase tracking-widest">Activo</span>
-          </div>
-        ))}
-      </div>
+  async function change(id, enabled) {
+    if (!id || pendingId) return;
+    setPendingId(id);
+    setMessage(null);
+    try {
+      if (await onChangeService(id, service, enabled)) {
+        setStudentId('');
+        setMessage({ text: `${name} ${enabled ? 'activado' : 'desactivado'}.` });
+      }
+    } catch (error) {
+      setMessage({ error: true, text: error.message || 'No se ha podido actualizar el servicio.' });
+    } finally {
+      setPendingId('');
+    }
+  }
+
+  return <section className="space-y-4 rounded-3xl border border-zinc-200 bg-white p-5 shadow-sm" aria-label={`Usuarios de ${name}`}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-xl font-black text-slate-900">Usuarios de {name}</h3>
+      <span className="text-sm font-bold text-indigo-800">{active.length} activos</span>
     </div>
-  );
+    {message && <p role={message.error ? 'alert' : 'status'} className={message.error ? 'text-sm text-rose-700' : 'text-sm text-emerald-700'}>{message.text}</p>}
+    <div className="flex flex-col gap-2 sm:flex-row">
+      <select aria-label={`Usuario para activar ${name}`} value={studentId} onChange={event => setStudentId(event.target.value)} className="min-w-0 flex-1 rounded-xl border p-3">
+        <option value="">Selecciona un usuario para activar</option>
+        {available.map(student => <option key={student.id} value={student.id}>{student.name || 'Sin nombre'} · {student.email || 'Sin correo'}</option>)}
+      </select>
+      <button type="button" disabled={!studentId || Boolean(pendingId)} onClick={() => change(studentId, true)} className="rounded-xl bg-black px-4 py-3 font-bold text-white disabled:opacity-50">Activar</button>
+    </div>
+    <div className="relative">
+      <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"/>
+      <input type="search" aria-label={`Buscar usuarios de ${name}`} value={search} onChange={event => setSearch(event.target.value)}
+        placeholder="Buscar por nombre, alias o correo" className="w-full rounded-xl border bg-zinc-50 py-3 pl-11 pr-4 text-sm"/>
+    </div>
+    <div className="divide-y divide-zinc-100">
+      {visible.length === 0 && <p className="py-3 text-sm text-zinc-500">No hay usuarios activos con este filtro.</p>}
+      {visible.map(student => (
+        <div key={student.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+          <div className="min-w-0"><p className="font-bold text-slate-900">{student.name || 'Sin nombre'}</p><p className="break-all text-xs text-zinc-500">{student.email || 'Sin correo'}</p></div>
+          <button type="button" disabled={Boolean(pendingId)} onClick={() => change(student.id, false)} className="rounded-xl bg-rose-50 px-3 py-2 text-sm font-bold text-rose-700 disabled:opacity-50">Desactivar</button>
+        </div>
+      ))}
+    </div>
+  </section>;
 }
 
 function MitolockerRoster({ students = [], db, appId, canUseMitolocker }) {
@@ -237,7 +269,7 @@ function MitolockerRoster({ students = [], db, appId, canUseMitolocker }) {
 
 export default function ServicesAdmin({
   service = 'gymusik', db, appId, user, students = [], centers = [], settings = {},
-  classes = [], canUseMitolocker = () => false, availabilities = {}, availabilityStatus = 'ready', resolveClassForDate = classData => classData
+  classes = [], canUseMitolocker = () => false, onChangeService, availabilities = {}, availabilityStatus = 'ready', resolveClassForDate = classData => classData
 }) {
   const [config, setConfig] = useState(normalizeGymusikConfig());
   const [configDraft, setConfigDraft] = useState(normalizeGymusikConfig());
@@ -308,7 +340,7 @@ export default function ServicesAdmin({
   }, [service, loading, members, db, appId]);
 
   if (service === 'mitolocker') return <MitolockerRoster students={students} db={db} appId={appId} canUseMitolocker={canUseMitolocker}/>;
-  if (service === 'mitoverso') return <MitoversoRoster students={students}/>;
+  if (service === 'mitoverso') return <ExtraServiceRoster key={service} service={service} students={students} onChangeService={onChangeService}/>;
   if (service !== 'gymusik') return null;
 
   const notify = text => { setMessage(text); window.setTimeout(() => setMessage(''), 3500); };

@@ -21,7 +21,7 @@ import { MITOLOCKER_MODES, hasIndependentServices, getMitolockerMode, mitolocker
 import { mitoboxEvidenceError, mitoboxEarliestActivation, mitoboxMonthlyFee, downloadMitoboxContract, buildMitoboxContractCopy } from './mitoboxContractUtils.js';
 import { recoveryPublicationSignature } from './recoveryCapacityUtils.js';
 import { createRecoveryCapacityStore } from './recoveryCapacityStore.js';
-import ServicesAdmin from './ServicesAdmin';
+import ServicesAdmin, { ExtraServiceRoster } from './ServicesAdmin';
 import PublicEnrollmentView from './PublicEnrollmentView.jsx';
 import { publishWebAvailability, saveCenterAvailability, saveClassWebSettings } from './publicAvailabilityStore.js';
 import PersonalMessageComposer from './PersonalMessageComposer.jsx';
@@ -3801,6 +3801,15 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     };
   };
 
+  const getGestionMaintenanceSummary = gestion => {
+    const saved = maintenancePeriods.find(period => period.sourceGestionId === gestion.id && period.studentId === gestion.studentId);
+    const period = saved || getMaintenancePeriodFromGestion(gestion);
+    if (period.isLegacyMissingDuration) return 'Periodo pendiente de elegir al ejecutar · 1 o 2 meses';
+    const months = period.months ? ` · ${period.months} ${period.months === 1 ? 'mes' : 'meses'}` : '';
+    const fee = period.totalFee ? ` · ${period.totalFee} €` : '';
+    return `Periodo ${formatMaintenancePeriodLine(period)}${months}${fee}`;
+  };
+
   const formatMaintenancePeriodLine = (period = {}) => {
     if (!period?.from || !period?.until) return 'periodo no indicado';
     return `del ${formatDateSpanish(period.from)} al ${formatDateSpanish(period.until)}`;
@@ -3897,7 +3906,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     };
   };
 
-  const getCommercialSeatDataForClass = (clase = {}) => {
+  const getCommercialSeatDataForClass = (clase = {}, referenceDate = todayStr) => {
     const cap = parseInt(clase.capacity, 10) || 0;
     const studentRows = (clase.students || [])
       .filter(isFixedClassStudent)
@@ -3905,12 +3914,12 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
         const studentInfo = students.find(student => student.id === studentEntry.id) || {};
         const crmStatus = studentInfo?.globalStatus || 'activo';
         const isDropped = crmStatus === 'baja';
-        const isPastEnd = hasStudentClassEndedBeforeDate(studentEntry, studentInfo, todayStr);
+        const isPastEnd = hasStudentClassEndedBeforeDate(studentEntry, studentInfo, referenceDate);
         const startDate = getStudentClassStartDate(studentEntry, studentInfo);
         const endDate = getStudentClassEndDate(studentEntry, studentInfo);
         const isPendingStart = !isDropped && !isPastEnd && isPendingClassStartEntry(studentEntry);
-        const isMaintenance = !isPendingStart && !isDropped && !isPastEnd && isStudentInMaintenance(studentEntry.id, todayStr);
-        const isFutureStart = !isPendingStart && !isDropped && !isPastEnd && Boolean(startDate && startDate > todayStr);
+        const isMaintenance = !isPendingStart && !isDropped && !isPastEnd && isStudentInMaintenance(studentEntry.id, referenceDate);
+        const isFutureStart = !isPendingStart && !isDropped && !isPastEnd && Boolean(startDate && startDate > referenceDate);
         const isCommitted = !isDropped && !isPastEnd;
 
         return {
@@ -5276,13 +5285,21 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     return stats;
   }, [allTickets, gestiones]);
 
+  const studentInfoById = useMemo(() => new Map(students.map(student => [student.id, student])), [students]);
+  const assignedClassesByStudentId = useMemo(() => {
+    const index = new Map();
+    for (const clase of recurringClassesOnly) {
+      for (const id of new Set((clase.students || []).map(entry => entry.id).filter(Boolean))) {
+        if (!index.has(id)) index.set(id, []);
+        index.get(id).push(clase);
+      }
+    }
+    return index;
+  }, [recurringClassesOnly]);
+
   const getStudentTeachers = (studentId, dateStr = todayStr) => {
     if (!studentId) return [];
-    const teacherNames = recurringClassesOnly
-      .filter(c => (c.students || []).some(s => {
-        const studentInfo = students.find(student => student.id === s.id) || {};
-        return s.id === studentId && isStudentClassCommittedOnDate(s, studentInfo, dateStr);
-      }))
+    const teacherNames = getStudentAssignedClasses(studentId, dateStr)
       .map(c => getOfficialTeacherName(c.teacher, ''))
       .filter(Boolean);
     const unique = new Map();
@@ -5292,11 +5309,9 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
 
   const getStudentAssignedClasses = (studentId, dateStr = todayStr) => {
     if (!studentId) return [];
-    return recurringClassesOnly.filter(c =>
-      (c.students || []).some(s => {
-        const studentInfo = students.find(student => student.id === s.id) || {};
-        return s.id === studentId && isStudentClassCommittedOnDate(s, studentInfo, dateStr);
-      })
+    const student = studentInfoById.get(studentId) || {};
+    return (assignedClassesByStudentId.get(studentId) || []).filter(clase =>
+      (clase.students || []).some(entry => entry.id === studentId && isStudentClassCommittedOnDate(entry, student, dateStr))
     );
   };
 
@@ -8434,6 +8449,50 @@ ${sourceClassLine || gestionData.sourceClassId || 'No indicada'}`);
     }
   };
 
+  const changeExtraServiceFromRoster = async (studentId, service, enabled) => {
+    const isBox = service === 'mitobox';
+    const name = isBox ? 'Mitobox' : 'Mitoverso';
+    const flag = isBox ? 'hasMitobox' : 'hasMitoverso';
+    const request = enabled && gestiones.find(gestion => gestion.studentId === studentId && gestion.type === `alta_${service}` && gestion.status === 'pendiente');
+    if (request) {
+      if (!isGestionReadyForExecution(request) || (!isBox && !request.mitoversoContract?.accepted)) {
+        throw new Error(`Revisa el contrato y Tadosi en la solicitud pendiente de ${name} antes de activarlo.`);
+      }
+      const result = await updateGestionStatus(request.id, 'completado', request);
+      return result?.ok === true;
+    }
+    const feeKey = `${service}MonthlyFee`;
+    const standardFee = (isBox ? mitoboxMonthlyFee : mitoversoMonthlyFee)(getFixedStudentClasses(studentId).length > 0);
+    const fee = Number(studentInfoById.get(studentId)?.[feeKey]) || standardFee;
+    const confirmation = enabled
+      ? `¿Activar ${name} por ${fee} €/mes? Confirma que el usuario ha aceptado el contrato y que has verificado su alta y cuota en Tadosi.`
+      : `¿Desactivar ${name} ahora?${isBox ? ' Se cancelarán sus reservas vigentes desde hoy.' : ''} Revisa también la baja de la cuota en Tadosi.`;
+    if (!window.confirm(confirmation)) return false;
+    const studentRef = doc(db, 'artifacts', appId, 'students', studentId);
+    await runTransaction(db, async transaction => {
+      const current = (await transaction.get(studentRef)).data();
+      if (!current || current.globalStatus === 'baja') throw new Error('La ficha del usuario ya no está disponible para esta gestión.');
+      if (Boolean(current[flag]) === enabled) throw new Error('El estado del servicio cambió. Vuelve a consultar la lista.');
+      if (enabled && (Number(current[feeKey]) || standardFee) !== fee) throw new Error('La cuota del servicio ha cambiado. Revisa la ficha antes de activarlo.');
+      const action = enabled ? 'ManualActivation' : 'ManualDeactivation';
+      transaction.update(studentRef, {
+        [flag]: enabled,
+        ...(enabled ? { [feeKey]: fee } : {}),
+        [`${service}${action}At`]: new Date().toISOString(),
+        [`${service}${action}By`]: user?.email || 'admin'
+      });
+    });
+    if (isBox && !enabled) {
+      try {
+        await cancelStudentMitoboxFromDate(studentId, todayStr);
+      } catch (error) {
+        console.error('Error al cancelar las reservas de Mitobox tras la baja:', error);
+        throw new Error('Mitobox está desactivado. Revisa y cancela las reservas pendientes en Radar Mitobox.');
+      }
+    }
+    return true;
+  };
+
   const changeStudentMitolocker = async (studentId, mode) => {
     const config = MITOLOCKER_MODES[mode];
     if (mode && getFixedStudentClasses(studentId).length === 0) return alert('Mitolocker requiere una plaza de clases.');
@@ -10287,11 +10346,29 @@ Coordinación Los Mitos.`
       const included = { started, future, both: started || future,
         negative: started && offer.maxCap > 1 && groupsWithNegativeMargin?.has(offer.selectionId)
       }[mode];
-      if (!included) return [];
+      if (!included || offer.plazas <= 0) return [];
       return [{ ...offer, socialStartDate: future
         ? getExpansionStartDate({ startDate: offer.inicio, dayOfWeek: offer.dayNum }, todayStr)
         : '' }];
     });
+    if (mode === 'negative') {
+      const includedIds = new Set(offeredClasses.map(offer => offer.selectionId));
+      for (const { clase, date, margin } of profitabilityFollowups) {
+        const selectionId = buildPublicClassSelectionId(clase.refPath || clase.id);
+        const maxCap = Number(clase.capacity);
+        if (includedIds.has(selectionId) || !clase.isWebVisible || !(maxCap > 1) || margin >= -0.005
+          || !isCenterOpenForEnrollment(centers, clase.centerId || clase.sede)) continue;
+        const { freeSpots } = getCommercialSeatDataForClass(clase, date);
+        if (freeSpots <= 0) continue;
+        const currentOffer = publicAvailabilityPublication.classes.find(offer => offer.selectionId === selectionId);
+        offeredClasses.push({
+          selectionId, escuela: getClassCenterName(clase), instrumento: clase.subject,
+          dayNum: Number(clase.dayOfWeek), timeStr: clase.time, plazas: freeSpots,
+          socialStartDate: '', socialAvailableFrom: currentOffer?.plazas > 0 ? '' : date
+        });
+        includedIds.add(selectionId);
+      }
+    }
     const sections = [];
 
     const getDaySortIndex = (dayVal) => {
@@ -10327,7 +10404,8 @@ Coordinación Los Mitos.`
 
           grupos.forEach(c => {
             const inicio = c.socialStartDate ? ` · Inicio ${formatDateSpanish(c.socialStartDate)}` : '';
-            lines.push(`${getDayName(c.dayNum)} ${formatTimeCompact(c.timeStr)}${inicio}`);
+            const availableFrom = c.socialAvailableFrom ? ` · Plaza desde ${formatDateSpanish(c.socialAvailableFrom)}` : '';
+            lines.push(`${getDayName(c.dayNum)} ${formatTimeCompact(c.timeStr)}${inicio}${availableFrom}`);
           });
         });
         sections.push(lines.join('\n'));
@@ -13291,21 +13369,22 @@ ${valueOrDash(comments.privateNote)}`,
     );
   };
 
-  const crmFilteredTargetIds = new Set(getAnnouncementStudentTargets({ targetType: 'filters', filters: crmAudienceFilters })
-    .map(target => String(target.studentId)));
   const hasCrmAudienceFilters = Object.values(crmAudienceFilters).some(values => values.length > 0);
-  const filteredCrmStudents = students.filter(student => {
+  const crmFilteredTargetIds = useMemo(() => activeTab === 'students' && hasCrmAudienceFilters
+    ? new Set(getAnnouncementStudentTargets({ targetType: 'filters', filters: crmAudienceFilters }).map(target => String(target.studentId)))
+    : new Set(), [activeTab, hasCrmAudienceFilters, crmAudienceFilters, students, recurringClassesOnly, temporaryClassChanges, centers, todayStr, officialTeacherNameMap]);
+  const filteredCrmStudents = activeTab === 'students' ? students.filter(student => {
     if (hasCrmAudienceFilters && !crmFilteredTargetIds.has(String(student.id))) return false;
     const searchNeedle = searchStudent.trim().toLowerCase();
-    const classNames = getStudentAssignedClasses(student.id).flatMap(clase => (clase.students || [])
-      .filter(entry => entry.id === student.id).map(entry => entry.name || entry.studentName || ''));
+    const classNames = searchNeedle ? getStudentAssignedClasses(student.id).flatMap(clase => (clase.students || [])
+      .filter(entry => entry.id === student.id).map(entry => entry.name || entry.studentName || '')) : [];
     const matchesSearch = !searchNeedle || [student.name, student.alias, student.email, ...classNames]
       .some(value => String(value || '').toLowerCase().includes(searchNeedle));
     if (!matchesSearch) return false;
     if (filterStatus === 'retos_nuevos') return unreadVacationStudentIds.has(student.id);
     if (filterStatus === 'sin_activar') return student.claimed === false;
     return getStudentOperationalStatus(student) === filterStatus;
-  });
+  }) : [];
   const selectedCrmRecipients = filteredCrmStudents.filter(student => crmSelectedIds.has(student.id));
   const toggleCrmStudent = id => setCrmSelectedIds(previous => {
     const next = new Set(previous);
@@ -14010,7 +14089,7 @@ ${valueOrDash(comments.privateNote)}`,
             <option value="started">Clases iniciadas con plazas libres</option>
             <option value="future">Clases hibernadas con inicio futuro</option>
             <option value="both">Ambas</option>
-            <option value="negative">Grupos con margen negativo y plazas libres</option>
+            <option value="negative">Grupos con margen negativo y plazas libres actuales o previstas</option>
           </select>
           
           <textarea 
@@ -15343,6 +15422,7 @@ ${startDateWarning}
       </p>
       {g.type === 'aviso_ausencia' && g.absenceDate && <p className="text-sm text-zinc-500">Clase del {formatDateSpanish(g.absenceDate)}{g.absenceTime ? ` a las ${g.absenceTime}` : ''}</p>}
       <section className="inbox-workflow-summary">
+                            {g.title && <p className="mb-2 text-sm font-bold text-slate-800">{g.title}</p>}
                             <span className={`px-2 py-1 rounded border text-[10px] font-black uppercase tracking-widest ${getGestionTypeBadgeClass(g)}`}>
                               {getGestionTypeLabel(g.type || 'tarea')}
                             </span>
@@ -15397,24 +15477,7 @@ ${startDateWarning}
                               </div>
                             )}
                             {g.type !== 'recuperacion' && g.targetMonth && <div className="text-[10px] font-bold text-amber-600 mt-1 uppercase">Para: {g.targetMonth}</div>}
-                            {g.type === 'mantenimiento' && (() => {
-                              const period = getMaintenancePeriodFromGestion(g);
-                              if (period.isLegacyMissingDuration) {
-                                return (
-                                  <div className="text-[10px] font-black text-blue-700 mt-1 uppercase leading-snug">
-                                    Periodo: pendiente de elegir al ejecutar · 1 mes / 2 meses
-                                  </div>
-                                );
-                              }
-
-                              return (
-                                <div className="text-[10px] font-bold text-blue-700 mt-1 uppercase leading-snug">
-                                  Periodo: {formatDateSpanish(period.from)} - {formatDateSpanish(period.until)}
-                                  {period.months ? ` · ${period.months} mes${period.months > 1 ? 'es' : ''}` : ''}
-                                  {period.totalFee ? ` · ${period.totalFee}€` : ''}
-                                </div>
-                              );
-                            })()}
+                            {g.type === 'mantenimiento' && <p className="mt-1 text-xs font-bold text-blue-700">{getGestionMaintenanceSummary(g)}</p>}
                             {sourceClassLine && (
                               <div className="mt-2 p-2 rounded-xl bg-indigo-50 border border-indigo-100 text-[10px] font-bold text-indigo-800 leading-snug">
                                 <span className="font-black uppercase tracking-widest block mb-0.5">Plaza origen</span>
@@ -15572,6 +15635,7 @@ ${startDateWarning}
                 ['Resuelto', gestionDetailsModal.resolvedAt || gestionDetailsModal.completedAt ? new Date(gestionDetailsModal.resolvedAt || gestionDetailsModal.completedAt).toLocaleString('es-ES') : ''],
                 ['Resuelto por', gestionDetailsModal.resolvedBy || gestionDetailsModal.completedBy || ''],
                 ['Mes objetivo', gestionDetailsModal.type !== 'recuperacion' ? gestionDetailsModal.targetMonth || '' : ''],
+                ['Mantenimiento', gestionDetailsModal.type === 'mantenimiento' ? getGestionMaintenanceSummary(gestionDetailsModal) : ''],
                 ['Profesor', gestionDetailsModal.requestedTeacher || gestionDetailsModal.sourceTeacher || ''],
                 ['Ticket', gestionDetailsModal.ticketId || ''],
                 ['Fecha recuperación', gestionDetailsModal.recoveryDate ? formatDateSpanish(gestionDetailsModal.recoveryDate) : ''],
@@ -16377,6 +16441,7 @@ ${startDateWarning}
                           <span className="flex flex-wrap justify-between gap-2"><strong>{g.studentName || 'Sin alumno'}</strong><span className="text-xs text-zinc-500">{formatDateSpanish(g.date)}</span></span>
                           <span className="block mt-1 text-sm">{getGestionTypeLabel(g.type || 'tarea')}</span>
                           <span className="block mt-1 text-xs text-zinc-500 break-words">{g.title || g.studentEmail || ''}</span>
+                          {g.type === 'mantenimiento' && <span className="block mt-1 text-xs text-blue-700">{getGestionMaintenanceSummary(g)}</span>}
                           <span className={`inline-block mt-2 text-xs ${isGestionReadyForExecution(g) ? 'text-emerald-700' : 'text-amber-700'}`}>{getGestionWorkflowLabel(g)}</span>
                         </button>
                       ))}
@@ -16604,6 +16669,7 @@ ${startDateWarning}
             </div>
 
             {servicesSubTab === 'mitobox' ? <>
+            <ExtraServiceRoster key="mitobox" service="mitobox" students={students} onChangeService={changeExtraServiceFromRoster}/>
             <header className="mb-6">
               <h2 className="text-2xl font-black text-slate-800 uppercase tracking-tight">Radar Mitobox</h2>
               <p className="text-zinc-500 font-medium text-sm">Visualiza las salas libres que pueden reservar los alumnos. Las clases hibernadas liberan el aula hasta que tengan alumnos firmes.</p>
@@ -16661,6 +16727,7 @@ ${startDateWarning}
             </> : <ServicesAdmin
               service={servicesSubTab}
               canUseMitolocker={studentId => getFixedStudentClasses(studentId).length > 0}
+              onChangeService={changeExtraServiceFromRoster}
               db={db}
               appId={appId}
               user={user}

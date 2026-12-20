@@ -260,6 +260,7 @@ test('los filtros CRM combinan criterios en una misma clase y solo envían a sel
     matchesBoardClass, isSameCenter: (a, b) => a === b, isSameTeacher: (a, b) => a === b,
     normalizeEmail: value => String(value || '').toLowerCase(), getEffectiveClassForDate: value => value,
     searchStudent: '', filterStatus: 'activo', getStudentOperationalStatus: () => 'activo',
+    useMemo: callback => callback(), activeTab: 'students', temporaryClassChanges: [], centers: [], officialTeacherNameMap: new Map(),
     unreadVacationStudentIds: new Set(), getStudentAssignedClasses: id => classes.filter(c => c.students.some(entry => entry.id === id)),
     crmSelectedIds: new Set(['one', 'sibling'])
   };
@@ -268,8 +269,8 @@ test('los filtros CRM combinan criterios en una misma clase y solo envían a sel
     'isStudentClassActiveOnDate', 'matchesAnnouncementTarget', 'getAnnouncementStudentTargets']) context[name] = evaluate(name, context);
   const filter = filters => {
     context.crmAudienceFilters = normalizeBoardFilters(filters);
-    context.crmFilteredTargetIds = evaluate('crmFilteredTargetIds', context);
     context.hasCrmAudienceFilters = evaluate('hasCrmAudienceFilters', context);
+    context.crmFilteredTargetIds = evaluate('crmFilteredTargetIds', context);
     context.filteredCrmStudents = evaluate('filteredCrmStudents', context);
     return context.filteredCrmStudents.map(student => student.id);
   };
@@ -338,7 +339,8 @@ test('Redes distingue plazas iniciadas y aperturas futuras con texto limpio y fe
     activeCenterNames: ['Reus'], isSameCenter: (a, b) => a === b, buildPublicClassSelectionId, isExpansionDate, getExpansionStartDate,
     isStudentInMaintenance: id => id === 'maintenance',
     getDayName: day => ['Domingo','Lunes','Martes','Miércoles','Jueves','Viernes','Sábado'][day],
-    formatDateSpanish: date => date,
+    formatDateSpanish: date => date, profitabilityFollowups: [],
+    getClassCenterName: clase => clase.sede, centers: [], isCenterOpenForEnrollment: (_, sede) => sede === 'Reus',
     setSocialListMode: mode => { context.mode = mode; }, setSocialModalText: text => { context.text = text; }
   };
   for (const name of ['isFixedClassStudent', 'normalizeStudentClassStartDate', 'normalizeStudentClassEndDate',
@@ -372,6 +374,18 @@ test('Redes distingue plazas iniciadas y aperturas futuras con texto limpio y fe
   context.publicAvailabilityPublication = { classes: [...offers, { ...offer(full), plazas: 0 }] };
   generate('negative');
   assert.equal(context.text, 'SEDE REUS\n\nGUITARRA\nLunes 18h');
+  const promoted = { ...full, isWebVisible: true, students: [
+    { id: 'a', classEndDate: '2026-11-30' }, { id: 'b' }, { id: 'c' }, { id: 'd' }
+  ] };
+  context.profitabilityFollowups = [
+    { clase: promoted, date: '2026-12-01', margin: -20 },
+    { clase: promoted, date: '2026-12-02', margin: -20 },
+    { clase: hidden, date: '2026-12-01', margin: -10 }
+  ];
+  generate('negative');
+  assert.match(context.text, /COMPLETO\nMartes 18h · Plaza desde 2026-12-01/);
+  assert.equal((context.text.match(/COMPLETO/g) || []).length, 1);
+  assert.doesNotMatch(context.text, /NO PUBLICADO/);
   context.publicAvailabilityPublication = { classes: [] };
   generate('future');
   assert.equal(context.mode, 'future');

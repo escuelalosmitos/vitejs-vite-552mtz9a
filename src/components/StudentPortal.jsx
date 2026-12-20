@@ -4851,6 +4851,28 @@ END:VCALENDAR`;
   const isEligibleClassChangeTarget = (clase, changeKind) => !isPunctualClass(clase) && hasActiveClassStudents(clase)
     && (changeKind !== 'private_to_group' || Number(clase.capacity) > 1)
     && getCommittedSeatCountForClass(clase, todayStr) < Number(clase.capacity || 4);
+  const completedProcedureUpdates = myGestiones
+    .filter(gestion => gestion.studentId === profile?.id && gestion.studentVisible !== false && gestion.status === 'completado')
+    .flatMap(gestion => {
+      const type = gestion.type;
+      if (!['baja_servicios', 'cambio_horario', 'ampliar_clases'].includes(type)) return [];
+      const date = normalizeClassDate(type === 'baja_servicios'
+        ? gestion.scheduledEffectiveDate || gestion.bajaEffectiveDate || gestion.effectiveDate || ''
+        : gestion.scheduledClassStartDate || gestion.effectiveStartDate || gestion.scheduledEffectiveDate || '');
+      const title = type === 'baja_servicios' ? 'Baja de servicios' : type === 'cambio_horario' ? 'Cambio de horario' : 'Ampliación de clases';
+      const waiting = type === 'ampliar_clases' && gestion.requestedStartPending && !date;
+      if (!date && !waiting) return [];
+      const applied = !waiting && date <= todayStr && (type !== 'baja_servicios' || Boolean(gestion.consolidatedAt));
+      const dateAge = applied ? (Date.parse(todayStr) - Date.parse(date)) / 86400000 : 0;
+      if (dateAge > 14) return [];
+      const status = waiting ? 'Plaza aceptada · Inicio por confirmar' : applied ? `Aplicado desde el ${formatDateSpanish(date)}`
+        : date > todayStr ? `Confirmado para el ${formatDateSpanish(date)}` : `Fecha prevista · ${formatDateSpanish(date)}`;
+      const detail = type === 'baja_servicios' ? getStoredCancellationSummary(gestion)
+        : gestion.scheduledTargetClassLine || gestion.requestedClassLine || '';
+      return [{ id: gestion.id, title, status, detail, date }];
+    })
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 6);
   const shouldShowBajaRevocationNotice = Boolean(profile?.scheduledBaja || scheduledBajaGestion);
   const pendingMitoversoSignup = hasPendingExtraSignup('mitoverso');
   const pendingMitoboxSignup = hasPendingExtraSignup('mitobox');
@@ -6828,7 +6850,7 @@ END:VCALENDAR`;
             </div>
             </>}
 
-            {(pendingProcedures.length > 0 || absenceTrackingItems.length > 0) && (
+            {(pendingProcedures.length > 0 || absenceTrackingItems.length > 0 || completedProcedureUpdates.length > 0) && (
               <div className="bg-white rounded-3xl p-6 shadow-sm border border-zinc-200 mt-6">
                 <h3 className="font-black text-slate-800 uppercase tracking-tight text-lg mb-4 flex items-center gap-2">
                   <Clock className="w-5 h-5 text-amber-500"/> En Trámite
@@ -6889,6 +6911,13 @@ END:VCALENDAR`;
                       </div>
                     );
                   })}
+                  {completedProcedureUpdates.map(proc => (
+                    <div key={proc.id} className="p-4 bg-zinc-50 border border-zinc-100 rounded-2xl">
+                      <p className="text-xs font-black uppercase text-slate-800 tracking-tight">{proc.title}</p>
+                      <p className="text-xs font-bold text-emerald-800 mt-1">{proc.status}</p>
+                      {proc.detail && <p className="mt-1.5 whitespace-pre-line text-xs text-zinc-600">{proc.detail}</p>}
+                    </div>
+                  ))}
                   {pendingProcedures.map(proc => (
                     <div key={proc.id} className="p-4 bg-zinc-50 border border-zinc-100 rounded-2xl flex items-center justify-between">
                        <div>

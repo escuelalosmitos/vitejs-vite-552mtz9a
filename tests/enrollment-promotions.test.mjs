@@ -104,6 +104,7 @@ function makeForm(search = '') {
     addEventListener(name, handler) { this.handlers[name] = handler; }
     dispatchEvent(event) { return this.handlers[event.type]?.({ ...event, target: this }); }
     querySelectorAll() { return []; }
+    setAttribute(name, value) { this[name] = value; }
     focus() {} select() {}
   }
   const element = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
@@ -275,7 +276,7 @@ test('el inicio de una campaña en una pestaña abierta mantiene las tarifas nor
   assert.equal(form.element('horario').options.length, 1); assert.equal(form.element('promotion-empty-turns').style.display, 'none');
 });
 
-test('el desplegable distingue la incorporación inmediata de los inicios previstos de clase', () => {
+test('la lista distingue la incorporación inmediata de los inicios previstos de clase', () => {
   const form = makeForm();
   const turns = [
     { ...turn, inicio: '2026-10-05' },
@@ -293,6 +294,37 @@ test('el desplegable distingue la incorporación inmediata de los inicios previs
     'Inicio previsto 07/12/2026', 'Inicio previsto 14/12/2026', 'Inicio previsto por confirmar'
   ]);
   assert.match(form.element('summaryBody').textContent, /Inicio: inmediato/);
+});
+
+test('el filtro compacto conserva la ficha, los dos modos de apertura y el precio de promoción', () => {
+  const form = makeForm();
+  const waiting = { ...turn, selectionId: 'formation', timeStr: '18:30', inicio: '2026-12-07',
+    autoAdvanceStartDate: true, allowPrivateOpening: true, privateOpeningUrl: 'https://example.test/particular',
+    privateOpeningPrice: '120 €/mes', privateOpeningThreshold: 2 };
+  form.emit([{ ...campaign(), selectionIds: [waiting.selectionId] }], [turn, waiting]);
+  form.change('escuela', 'Reus'); form.change('instrumento', 'Guitarra');
+  const cards = () => form.element('promotion-turn-options').children;
+  assert.equal(cards().length, 2);
+  form.element('turn-start-now').dispatchEvent({ type: 'click' });
+  assert.equal(cards().length, 1);
+  assert.match(form.element('turn-start-help').textContent, /incorporarte ya/);
+  form.element('turn-start-wait').dispatchEvent({ type: 'click' });
+  assert.equal(cards().length, 1);
+  assert.match(form.element('turn-start-help').textContent, /lista de espera/);
+  cards()[0].dispatchEvent({ type: 'click' });
+  assert.equal(form.element('horario').value, waiting.selectionId);
+  assert.equal(form.element('summaryCard').style.display, 'block');
+  assert.equal(form.element('opening-choice').style.display, 'block');
+  assert.match(form.element('campaign-price').textContent, /30/);
+  assert.match(form.element('private-mode-detail').textContent, /120/);
+  form.element('use-promotion').checked = false;
+  form.element('use-promotion').dispatchEvent({ type: 'change' });
+  assert.equal(form.element('horario').value, waiting.selectionId);
+  assert.equal(form.element('opening-choice').style.display, 'block');
+  assert.match(form.element('summaryBody').textContent, /07\/12\/2026/);
+  form.element('turn-start-now').dispatchEvent({ type: 'click' });
+  assert.equal(form.element('summaryCard').style.display, 'none');
+  assert.equal(form.element('continuar').disabled, true);
 });
 
 async function makeAdmin(onSave, extraProps = {}) {

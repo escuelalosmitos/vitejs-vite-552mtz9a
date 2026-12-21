@@ -8,6 +8,8 @@ import * as runtime from 'react/jsx-runtime';
 import { getPublicEnrollmentClasses, filterPublicEnrollmentClasses, getPublicFormStartDate } from '../src/components/publicEnrollmentUtils.js';
 import * as helpers from '../src/components/publicEnrollmentUtils.js';
 import * as promotionHelpers from '../src/components/enrollmentPromotions.js';
+import { getUpcomingPublicAvailability } from '../src/components/classExpansionUtils.js';
+import { publishWebAvailability } from '../src/components/publicAvailabilityStore.js';
 
 const base = { selectionId: 'guitar-a', escuela: 'Reus', instrumento: 'Guitarra', horario: 'Lunes a las 18:00h', dayNum: 1, timeStr: '18:00', maxCap: 4, plazas: 2, url: 'https://example.com/inscripcion', precio: '70 €/mes' };
 const fixedTime = Date.parse('2026-10-27T12:00:00Z');
@@ -15,7 +17,7 @@ class Clock extends Date { constructor(...args) { super(...(args.length ? args :
 const html = await readFile('FORMULARIO_PUBLICO_WORDPRESS.html', 'utf8');
 const formSource = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
 const ast = parse(formSource, { ecmaVersion: 'latest', sourceType: 'module', range: true });
-const functions = ['parseLocalDate', 'formatLocalDate', 'getTodayString', 'getEffectiveStartDate', 'subscribeToPublicAvailability'];
+const functions = ['parseLocalDate', 'formatLocalDate', 'getTodayString', 'getEffectiveStartDate', 'getPublicUpcomingAvailability', 'subscribeToPublicAvailability'];
 test('compartir se presenta como un icono accesible junto al título del resumen', () => {
   const titleActions = html.match(/<div class="summary-title-actions">([\s\S]*?)<\/div>/)?.[1];
   assert.ok(titleActions);
@@ -91,6 +93,49 @@ test('el formulario y el localizador saltan cierres consecutivos en el inicio pr
     assert.equal(locator[0].inicio, '2026-11-16');
     assert.deepEqual(locator, actualForm(payload));
   }
+});
+
+test('el portal de inscripción muestra plazas fechadas y las ampliaciones conservan la disponibilidad inmediata', () => {
+  const future = { ...base, plazas: 0, upcomingAvailability: { from: '2026-11-02', plazas: 1 } };
+  const payload = { classes: [future, { ...future, selectionId: 'invalid-date', upcomingAvailability: { from: '2026-11-03', plazas: 1 } }] };
+  assert.deepEqual(getPublicEnrollmentClasses(payload, '2026-10-27'), []);
+  const web = getPublicEnrollmentClasses(payload, '2026-10-27', { includeUpcoming: true });
+  assert.deepEqual(web, actualForm(payload));
+  assert.equal(web.length, 1);
+  assert.equal(web[0].plazas, 1);
+  assert.equal(web[0].availableFrom, '2026-11-02');
+});
+
+test('la publicación relee la baja programada y retira la plaza futura si se revoca', async () => {
+  const appId = 'demo';
+  const classPath = 'artifacts/demo/users/docente/recurringClasses/lunes';
+  const cancellationPath = 'artifacts/demo/gestiones/pendiente-ficticia';
+  const publicPath = 'publicData/classAvailability';
+  const row = { ...base, plazas: 0, upcomingAvailability: { from: '2026-11-02', plazas: 1 } };
+  const cancelledEntry = { id: 's1', classEndDate: '2026-10-31', scheduledEndReason: 'baja_parcial', scheduledGestionId: 'pendiente-ficticia' };
+  const documents = new Map([
+    [classPath, { isRecurring: true, isWebVisible: true, capacity: 4, dayOfWeek: 1, time: '18:00', students: [cancelledEntry, { id: 's2' }, { id: 's3' }, { id: 's4' }] }],
+    [cancellationPath, { id: cancelledEntry.scheduledGestionId, type: 'baja', studentId: 's1', status: 'completado', executionMode: 'scheduled', tadosiDone: true, scheduledEffectiveDate: '2026-11-01' }]
+  ]);
+  const sdk = {
+    doc: (_db, ...segments) => segments.join('/'),
+    runTransaction: (_db, run) => run({ get: async path => ({ data: () => documents.get(path) }), set: (path, value) => documents.set(path, value) })
+  };
+  const getUpcoming = (clase, cancellations) => getUpcomingPublicAvailability(clase, {
+    today: '2026-10-27', endOfNextMonth: '2026-11-30', closedDates: [], studentFor: () => ({}), isActiveSeat: () => true, cancellations
+  });
+  const publication = {
+    classes: [row], campaigns: [], sourcePaths: new Map([[row.selectionId, classPath]]), sourceCenters: new Map(),
+    upcomingGuards: new Map([[row.selectionId, { cancellationIds: [cancelledEntry.scheduledGestionId], getUpcoming }]])
+  };
+  const publish = () => publishWebAvailability({ appId, publication, sdk, schemaVersion: 6, generatedForDate: '2026-10-27',
+    signatureFor: JSON.stringify, isCenterOpen: () => true });
+  await publish();
+  assert.deepEqual(documents.get(publicPath).classes, [row]);
+  assert.equal(documents.get(publicPath).upcomingGuards, undefined);
+  documents.get(cancellationPath).status = 'cancelado';
+  await publish();
+  assert.deepEqual(documents.get(publicPath).classes, []);
 });
 
 test('el enlace conserva el ID público y el instrumento elegido sin copiar otros parámetros', () => {

@@ -402,7 +402,7 @@
   let startFilter = 'all';
   const startFilterHelp = {
     all: 'Todos los turnos disponibles, actuales y futuros.',
-    now: 'Turnos en marcha a los que puedes incorporarte ya.',
+    now: 'Grupos en marcha con plazas para incorporarte ahora o muy pronto.',
     wait: 'Apúntate a la lista de espera mientras se reúne el mínimo de alumnos para empezar.'
   };
 
@@ -413,6 +413,9 @@
     statusText.textContent = text || '';
   }
   function fmtDateShort(iso){ const [y,m,d]=(iso||'').split('-'); return (y&&m&&d)? `${d}/${m}/${y}`:null; }
+  function fmtFirstClass(iso){
+    return new Intl.DateTimeFormat('es-ES', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${iso}T12:00:00Z`));
+  }
   function daysUntil(iso){ const dt=new Date(iso+'T00:00:00'); const t=new Date(); t.setHours(0,0,0,0); return Math.ceil((dt-t)/(1000*60*60*24)); }
   function parseLocalDate(iso){
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return null;
@@ -512,7 +515,21 @@
     if (mode === 'all') return true;
     if (mode === 'wait') return turn.autoAdvanceStartDate;
     const offer = promotionQuote(turn);
-    return !turn.autoAdvanceStartDate && (!turn.inicio || daysUntil(turn.inicio) <= 0) && !(offer.eligible && offer.campaign.intakeMonth);
+    const campaignStart = offer.eligible && offer.campaign.intakeMonth;
+    if (turn.availableFrom) return !campaignStart || campaignStart === turn.availableFrom.slice(0, 7);
+    return !turn.autoAdvanceStartDate && (!turn.inicio || daysUntil(turn.inicio) <= 0) && !campaignStart;
+  }
+
+  function getPublicUpcomingAvailability(item, dayNum){
+    const { from, plazas } = item.upcomingAvailability || {};
+    if (item.autoAdvanceStartDate === true || !/^\d{4}-\d{2}-\d{2}$/.test(String(from || ''))
+      || !Number.isInteger(plazas) || plazas < 1 || plazas + Math.max(0, Number(item.plazas) || 0) > Number(item.maxCap)) return null;
+    const date = new Date(`${from}T12:00:00Z`);
+    return date.getUTCDay() === dayNum && date.toISOString().slice(0, 10) === from ? { from, plazas } : null;
+  }
+
+  function upcomingSeatLabel(plazas, from){
+    return `${plazas} ${plazas === 1 ? 'plaza' : 'plazas'} desde el ${fmtFirstClass(from)}`;
   }
 
   function renderPromotionTurnPicker(rows, instrument){
@@ -544,7 +561,9 @@
       button.appendChild(heading);
       const start = document.createElement('small');
       const groupOffer = promotionQuote(turn);
-      if (groupOffer.eligible && groupOffer.campaign.intakeMonth) {
+      if (turn.availableFrom) {
+        start.textContent = upcomingSeatLabel(turn.plazas, turn.availableFrom);
+      } else if (groupOffer.eligible && groupOffer.campaign.intakeMonth) {
         start.textContent = `Incorporación prevista en ${promo.monthLabel(groupOffer.campaign.intakeMonth)}`;
       } else if (turn.inicio && (turn.autoAdvanceStartDate || daysUntil(turn.inicio) > 0)) {
         start.textContent = `Inicio previsto ${fmtDateShort(turn.inicio)}`;
@@ -553,8 +572,15 @@
       }
       button.appendChild(start);
       const places = document.createElement('small');
-      places.textContent = `${turn.maxCap === 1 ? 'Particular' : `Grupo de ${turn.maxCap}`} · ${turn.plazas} ${turn.plazas === 1 ? 'plaza libre' : 'plazas libres'}`;
+      const group = turn.maxCap === 1 ? 'Particular' : `Grupo de ${turn.maxCap}`;
+      places.textContent = turn.availableFrom ? `${group} · En marcha`
+        : `${group} · ${turn.plazas} ${turn.plazas === 1 ? 'plaza libre' : 'plazas libres'}`;
       button.appendChild(places);
+      if (!turn.availableFrom && turn.upcomingAvailability?.from > getTodayString()) {
+        const upcoming = document.createElement('small');
+        upcoming.textContent = `También ${upcomingSeatLabel(turn.upcomingAvailability.plazas, turn.upcomingAvailability.from)}`;
+        button.appendChild(upcoming);
+      }
       const offers = promotionalTurnQuotes(turn, instrument);
       for (const offer of offers) {
         const detail = document.createElement('small');
@@ -700,7 +726,10 @@
       datos = publicClasses.map((item, index) => {
         const dayNum = Number(item.dayNum);
         const autoAdvanceStartDate = item.autoAdvanceStartDate === true;
-        const inicio = getEffectiveStartDate(item.inicio, dayNum, autoAdvanceStartDate, item.closedStartDates);
+        const upcomingAvailability = getPublicUpcomingAvailability(item, dayNum);
+        const plazas = Number(item.plazas) || 0;
+        const availableFrom = plazas <= 0 && upcomingAvailability?.from > getTodayString() ? upcomingAvailability.from : '';
+        const inicio = availableFrom || getEffectiveStartDate(item.inicio, dayNum, autoAdvanceStartDate, item.closedStartDates);
         return {
           // El fallback mantiene operativo el formulario durante la transición
           // hasta que AdminPortal vuelva a publicar la proyección con selectionId.
@@ -711,11 +740,12 @@
           dayNum,
           timeStr: String(item.timeStr || '').trim(),
           maxCap: Number(item.maxCap) || 0,
-          plazas: Number(item.plazas) || 0,
+          plazas: plazas || upcomingAvailability?.plazas || 0,
           url: String(item.url || '').trim(),
           precio: String(item.precio || '').trim(),
           detalles: String(item.detalles || '').trim(),
           inicio,
+          ...(upcomingAvailability ? { availableFrom, upcomingAvailability } : {}),
           autoAdvanceStartDate,
           allowPrivateOpening: item.allowPrivateOpening === true,
           privateOpeningUrl: String(item.privateOpeningUrl || '').trim(),
@@ -997,6 +1027,8 @@
     const offer = promotionQuote(fila, selectedOpeningMode === 'private' ? 'private' : 'group');
     const groupOffer = promotionQuote(fila, 'group');
     const privateOffer = promotionQuote(fila, 'private');
+    const promotionIntake = offer.eligible && offer.campaign.intakeMonth;
+    const publishedFirstClass = fila.availableFrom && (!promotionIntake || promotionIntake === fila.availableFrom.slice(0, 7));
     const groupPrice = groupOffer.eligible ? `${groupOffer.displayLabel} ${groupOffer.durationLabel}` : fila.precio || 'la tarifa normal de grupo';
     const privatePrice = privateOffer.eligible ? `${privateOffer.displayLabel} ${privateOffer.durationLabel}` : fila.privateOpeningPrice || '120 €/mes';
     const startText = fila.inicio
@@ -1016,7 +1048,9 @@
 
     if (isPrivateOpening){
       addBadge(fila.inicio ? `Inicio ${fmtDateShort(fila.inicio)}` : 'Inicio por confirmar', 'warn');
-    } else if (offer.eligible && offer.campaign.intakeMonth){
+    } else if (publishedFirstClass){
+      addBadge(`Primera clase · ${fmtDateShort(fila.availableFrom)}`, 'warn');
+    } else if (promotionIntake){
       addBadge(`Incorporación: ${promo.monthLabel(offer.campaign.intakeMonth)}`, 'warn');
     } else if (fila.autoAdvanceStartDate === true){
       addBadge(fila.inicio ? `Inicio previsto ${fmtDateShort(fila.inicio)}` : 'Inicio previsto por confirmar', 'warn');
@@ -1027,7 +1061,9 @@
     }
     if (isPrivateOpening) addBadge('Apertura particular provisional', 'gray');
 
-    if (typeof fila.plazas === 'number'){
+    if (fila.availableFrom) {
+      addBadge(upcomingSeatLabel(fila.plazas, fila.availableFrom), 'warn');
+    } else if (typeof fila.plazas === 'number'){
       let cls='ok', txt;
       if (fila.plazas === 1){ cls='danger'; txt='1 plaza libre'; }
       else if (fila.plazas === 2){ cls='warn'; txt='2 plazas libres'; }
@@ -1041,7 +1077,9 @@
       : (canOpenPrivately && fila.precio
         ? ` (Cuota de grupo al abrir: ${groupPrice})`
         : (fila.precio ? ` (Cuota: ${groupPrice})` : ''));
-    const inicioTexto = offer.eligible && offer.campaign.intakeMonth
+    const inicioTexto = publishedFirstClass
+      ? ` Tu primera clase será el ${fmtFirstClass(fila.availableFrom)}.`
+      : promotionIntake
       ? ` Incorporación prevista: ${promo.monthLabel(offer.campaign.intakeMonth)}. La fecha exacta se confirmará con la escuela.`
       : isPrivateOpening
       ? (fila.inicio ? ` Inicio: ${fmtDateShort(fila.inicio)}.` : ' Inicio: por confirmar.')

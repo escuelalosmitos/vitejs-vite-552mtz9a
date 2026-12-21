@@ -7,7 +7,7 @@ import { transformWithOxc } from 'vite';
 import * as runtime from 'react/jsx-runtime';
 import * as promotionHelpers from '../src/components/enrollmentPromotions.js';
 import { createEnrollmentPromotions, enrollmentPromotions as promo, blackFriday2026Draft } from '../src/components/enrollmentPromotions.js';
-import { buildPublicClassSelectionId, isPublicExpansionSeat } from '../src/components/classExpansionUtils.js';
+import { buildPublicClassSelectionId, getUpcomingPublicAvailability, isExecutedPublicCancellation, isPublicExpansionSeat } from '../src/components/classExpansionUtils.js';
 import { getPublicFormStartDate } from '../src/components/publicEnrollmentUtils.js';
 
 const campaign = () => ({ ...blackFriday2026Draft(), status: 'enabled' });
@@ -307,7 +307,7 @@ test('el filtro compacto conserva la ficha, los dos modos de apertura y el preci
   assert.equal(cards().length, 2);
   form.element('turn-start-now').dispatchEvent({ type: 'click' });
   assert.equal(cards().length, 1);
-  assert.match(form.element('turn-start-help').textContent, /incorporarte ya/);
+  assert.equal(form.element('turn-start-help').textContent, 'Grupos en marcha con plazas para incorporarte ahora o muy pronto.');
   form.element('turn-start-wait').dispatchEvent({ type: 'click' });
   assert.equal(cards().length, 1);
   assert.match(form.element('turn-start-help').textContent, /lista de espera/);
@@ -391,8 +391,10 @@ test('el publicador real incluye la campaña en su firma y conserva plazas, enla
   const walk = node => { if (!node || typeof node !== 'object') return; if (node.type === 'VariableDeclarator' && node.id.name === 'publicAvailabilityPublication') callback = node.init.arguments[0]; for (const value of Object.values(node)) if (Array.isArray(value)) value.forEach(walk); else if (value && typeof value === 'object') walk(value); };
   walk(parsed); assert.ok(callback);
   const baseClass = { id: 'same-id', refPath: 'artifacts/demo/users/teacher/recurringClasses/same-id', isWebVisible: true, subject: 'Guitarra', sede: 'Reus', capacity: 4, dayOfWeek: 1, time: '19:00', price: '60 €/mes', tadosiUrl: turn.url, students: [{ id: 's' }], notes: 'nota privada', teacherEmail: 'private@example.com' };
-  const context = { students: [{ id: 's', name: 'Nombre privado', email: 'private@example.com', globalStatus: 'activo' }], recurringClassesOnly: [baseClass], settings: { enrollmentPromotions: [campaign()], secretSetting: 'no publicar' }, todayStr: '2026-11-24', enrollmentPromotions: promo,
-    isPunctualClass: () => false, buildPublicClassSelectionId, isPublicExpansionSeat, getFormationMinimumStudentCount: () => 2, normalizeGestionDateString: value => value, getDayName: () => 'Lunes', buildPublicAvailabilitySignature: JSON.stringify,
+  const context = { students: [{ id: 's', name: 'Nombre privado', email: 'private@example.com', globalStatus: 'activo' }], recurringClassesOnly: [baseClass], settings: { enrollmentPromotions: [campaign()], secretSetting: 'no publicar' }, todayStr: '2026-11-24', nextMonthEndStr: '2026-12-31', enrollmentPromotions: promo, gestiones: [],
+    isPunctualClass: () => false, buildPublicClassSelectionId, isPublicExpansionSeat, isExecutedPublicCancellation, getUpcomingPublicAvailability,
+    isStudentClassActiveOnDate: entry => !entry.classStartDate || entry.classStartDate <= '2026-11-24',
+    getFormationMinimumStudentCount: () => 2, normalizeGestionDateString: value => value, getDayName: () => 'Lunes', buildPublicAvailabilitySignature: JSON.stringify,
     centers: [], findCenterByValue: () => ({ holidays: ['2027-01-11'] }), isCenterOpenForEnrollment: () => true,
     getClassCenterName: clase => clase.sede, getPublicFormStartDate, getDateDayIndex: date => new Date(`${date}T12:00Z`).getUTCDay() };
   const run = () => JSON.parse(JSON.stringify(vm.runInNewContext(`(${admin.slice(...callback.range)})()`, context)));
@@ -405,6 +407,47 @@ test('el publicador real incluye la campaña en su firma y conserva plazas, enla
   context.settings.festivos = ['2027-01-04', '2027-01-05'];
   assert.equal(run().classes[0].inicio, '2027-01-18');
   assert.deepEqual(run().classes[0].closedStartDates, ['2027-01-04', '2027-01-11']);
+  baseClass.startDate = '';
+  baseClass.students = [
+    { id: 's', classEndDate: '2026-11-30', scheduledEndReason: 'baja_total', scheduledGestionId: 'private-cancellation' },
+    { id: 'current' }, { id: 'future-1', classStartDate: '2026-12-07' }, { id: 'future-2', classStartDate: '2026-12-14' }
+  ];
+  const cancellation = { id: 'private-cancellation', studentId: 's', type: 'baja', status: 'completado', executionMode: 'scheduled', scheduledEffectiveDate: '2026-12-01', tadosiDone: true };
+  for (const patch of [{ status: 'pendiente' }, { tadosiDone: false }, { status: 'cancelado' }]) {
+    context.gestiones = [{ ...cancellation, ...patch }];
+    assert.deepEqual(run().classes, []);
+  }
+  context.gestiones = [cancellation];
+  context.settings.festivos = ['2026-12-07'];
+  const scheduled = run();
+  assert.equal(scheduled.classes[0].plazas, 0);
+  assert.deepEqual(scheduled.classes[0].upcomingAvailability, { from: '2026-12-14', plazas: 1 });
+  assert.equal(JSON.stringify(scheduled.classes).includes('private-cancellation'), false);
+  baseClass.students.push({ id: 'additional', classStartDate: '2026-12-21' });
+  assert.deepEqual(run().classes, []);
+  baseClass.students.pop();
   context.isCenterOpenForEnrollment = () => false;
   assert.deepEqual(run().classes, []);
+});
+
+test('una plaza que se libera por baja aparece en Empezar ya con la fecha de primera clase', () => {
+  const form = makeForm();
+  const upcoming = { ...turn, plazas: 0, upcomingAvailability: { from: '2026-12-07', plazas: 1 } };
+  const waiting = { ...turn, selectionId: 'forming', autoAdvanceStartDate: true, inicio: '2026-12-07' };
+  form.emit([], [upcoming, waiting]);
+  form.change('escuela', 'Reus');
+  form.change('instrumento', 'Guitarra');
+  const cards = () => form.element('promotion-turn-options').children;
+  assert.equal(cards().length, 2);
+  form.element('turn-start-now').dispatchEvent({ type: 'click' });
+  assert.equal(cards().length, 1);
+  assert.match(cards()[0].children[1].textContent, /1 plaza desde el lunes,? 7 de diciembre/);
+  cards()[0].dispatchEvent({ type: 'click' });
+  assert.match(form.element('summaryBody').textContent, /Tu primera clase será el lunes,? 7 de diciembre/);
+  assert.equal(form.element('opening-choice').style.display, 'none');
+  form.element('continuar').dispatchEvent({ type: 'click' });
+  assert.equal(form.context.window.location.href, turn.url);
+  form.element('turn-start-wait').dispatchEvent({ type: 'click' });
+  assert.equal(cards().length, 1);
+  assert.equal(cards()[0].dataset.selectionId, waiting.selectionId);
 });

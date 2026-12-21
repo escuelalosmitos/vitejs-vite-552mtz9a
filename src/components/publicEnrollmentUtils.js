@@ -34,8 +34,8 @@ export const getPublicFormStartDate = (startDate, dayNum, autoAdvanceStartDate, 
 };
 export const getPublicUpcomingAvailability = (item, dayNum) => {
   const { from, plazas } = item.upcomingAvailability || {};
-  if (item.autoAdvanceStartDate === true || !/^\d{4}-\d{2}-\d{2}$/.test(String(from || ''))
-    || !Number.isInteger(plazas) || plazas < 1 || plazas + Math.max(0, Number(item.plazas) || 0) > Number(item.maxCap)) return null;
+  if (Number(item.plazas) > 0 || item.autoAdvanceStartDate === true || !/^\d{4}-\d{2}-\d{2}$/.test(String(from || ''))
+    || !Number.isInteger(plazas) || plazas < 1 || plazas > Number(item.maxCap)) return null;
   const date = new Date(`${from}T12:00:00Z`);
   return date.getUTCDay() === dayNum && date.toISOString().slice(0, 10) === from ? { from, plazas } : null;
 };

@@ -51,7 +51,6 @@ export default function PublicEnrollmentView({ db, internalClassesBySelection = 
           {item.precio && <p className="font-bold text-sm">{offer.eligible && <><s className="text-zinc-500 mr-2">{item.precio}</s>{offer.displayLabel} {offer.durationLabel}</>}{!offer.eligible && item.precio}</p>}
           {campaign && !offer.eligible && <p className="text-xs text-zinc-500">Este turno no está incluido en el descuento.</p>}
           {item.inicio && !item.availableFrom && <p className="text-xs text-violet-800 font-bold">Inicio previsto: {dateLabel(item.inicio)}</p>}
-          {!item.availableFrom && item.upcomingAvailability?.from > today && <p className="text-xs text-violet-800 font-bold">{item.upcomingAvailability.plazas} más desde {dateLabel(item.upcomingAvailability.from)}</p>}
           {item.detalles && <p className="text-xs text-slate-600 whitespace-pre-wrap">{item.detalles}</p>}
           {item.allowPrivateOpening && <p className="text-xs text-sky-800">Opción de empezar en particular: {item.privateOpeningPrice}</p>}
           {internal && <div className="mt-auto pt-2 flex flex-wrap gap-2"><button type="button" onClick={() => onStudents(internal)} className="px-3 py-2 bg-zinc-100 rounded-lg text-xs font-bold">Alumnos</button><button type="button" onClick={() => onConfigure(internal)} className="px-3 py-2 bg-zinc-100 rounded-lg text-xs font-bold">Configurar / Web</button></div>}

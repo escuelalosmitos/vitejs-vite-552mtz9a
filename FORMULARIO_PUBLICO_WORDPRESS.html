@@ -522,8 +522,8 @@
 
   function getPublicUpcomingAvailability(item, dayNum){
     const { from, plazas } = item.upcomingAvailability || {};
-    if (item.autoAdvanceStartDate === true || !/^\d{4}-\d{2}-\d{2}$/.test(String(from || ''))
-      || !Number.isInteger(plazas) || plazas < 1 || plazas + Math.max(0, Number(item.plazas) || 0) > Number(item.maxCap)) return null;
+    if (Number(item.plazas) > 0 || item.autoAdvanceStartDate === true || !/^\d{4}-\d{2}-\d{2}$/.test(String(from || ''))
+      || !Number.isInteger(plazas) || plazas < 1 || plazas > Number(item.maxCap)) return null;
     const date = new Date(`${from}T12:00:00Z`);
     return date.getUTCDay() === dayNum && date.toISOString().slice(0, 10) === from ? { from, plazas } : null;
   }
@@ -576,11 +576,6 @@
       places.textContent = turn.availableFrom ? `${group} · En marcha`
         : `${group} · ${turn.plazas} ${turn.plazas === 1 ? 'plaza libre' : 'plazas libres'}`;
       button.appendChild(places);
-      if (!turn.availableFrom && turn.upcomingAvailability?.from > getTodayString()) {
-        const upcoming = document.createElement('small');
-        upcoming.textContent = `También ${upcomingSeatLabel(turn.upcomingAvailability.plazas, turn.upcomingAvailability.from)}`;
-        button.appendChild(upcoming);
-      }
       const offers = promotionalTurnQuotes(turn, instrument);
       for (const offer of offers) {
         const detail = document.createElement('small');

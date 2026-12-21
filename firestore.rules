@@ -973,21 +973,58 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    function studentReversesClassCancellation(appId) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let changed = after.diff(before).affectedKeys();
+      let effective = before.get('scheduledEffectiveDate', before.get('bajaEffectiveDate',
+        before.get('effectiveDate', before.get('scheduledBajaEffectiveDate', ''))));
+      let stillActive = before.status == 'pendiente' || (
+        before.status in ['completado', 'programada', 'programado']
+        && effective is string && effective.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.time < schoolScheduledTime(effective, '00:00')
+      );
+      let canWithdraw = before.status == 'pendiente'
+        && (request.time + madridOffset(request.time)).day() <= 19
+        && before.get('bajaTadosiStartedAt', null) == null
+        && before.get('tadosiDone', false) == false && before.get('tadosiDoneAt', null) == null
+        && !(before.get('workflowStatus', '') in ['tadosi_hecho', 'listo_ejecucion', 'programado']);
+      return before.get('cancelClasses', true) != false
+        && before.get('studentVisible', true) != false
+        && !before.get('source', '').matches('^manual_admin.*')
+        && before.studentId is string && ownsStudentRecord(appId, before.studentId)
+        && before.get('bajaRevocationStatus', '') == ''
+        && before.get('consolidatedAt', null) == null && before.get('workflowStatus', '') != 'consolidado'
+        && stillActive && after.bajaRevocationAt == request.time
+        && (canWithdraw
+          ? after.bajaRevocationStatus == 'withdrawn' && after.status == 'cancelado'
+            && changed.hasOnly(['status', 'bajaRevocationStatus', 'bajaRevocationAt'])
+          : after.bajaRevocationStatus == 'requested'
+            && changed.hasOnly(['bajaRevocationStatus', 'bajaRevocationAt']));
+    }
+
     match /artifacts/{appId}/gestiones/{gestionId} {
       // Los trámites forman parte del trabajo compartido: una recuperación puede
       // comenzar con un profesor y terminar en la clase de otro.
       allow read: if isAdmin() || isTeacher(appId) || studentOwnsResource(appId);
       allow create: if isAdmin() || (teacherInTeacherEmails(appId, request.resource.data)
         && request.resource.data.get('type', '') != 'alta_mitolocker'
-        && !('mitolockerContract' in request.resource.data)) || (
+        && !('mitolockerContract' in request.resource.data)
+        && (request.resource.data.get('type', '') != 'baja' || !request.resource.data.keys().hasAny(['bajaTadosiStartedAt', 'bajaRevocationStatus', 'bajaRevocationAt', 'bajaRevocationResolvedAt', 'bajaTadosiCorrectionPending', 'scheduledBajaClassPaths']))) || (
         studentCreatesOwnResource(appId)
         && request.resource.data.get('status', '') == 'pendiente'
         && request.resource.data.get('type', '') != 'reserva_mitobox'
         && (!('notifiedAt' in request.resource.data)
           || (request.resource.data.get('type', '') == 'aviso_ausencia' && request.resource.data.notifiedAt == request.time))
         && request.resource.data.get('tadosiDone', false) == false
-        && !request.resource.data.keys().hasAny(['tadosiDoneAt', 'tadosiDoneBy', 'skipTadosi', 'workflowStatus', 'mitoboxIdentityVerifiedAt', 'mitoboxIdentityVerifiedBy', 'mitoversoIdentityVerifiedAt', 'mitoversoIdentityVerifiedBy', 'extraServiceActivatedAt', 'scheduledAction', 'scheduledEffectiveDate'])
-        && !request.resource.data.keys().hasAny(['legacyMitoboxMigrationApprovedAt', 'legacyMitoboxMigrationApprovedBy', 'consolidatedAt', 'executionMode'])
+        && !request.resource.data.keys().hasAny([
+          'tadosiDoneAt', 'tadosiDoneBy', 'skipTadosi', 'workflowStatus', 'mitoboxIdentityVerifiedAt',
+          'mitoboxIdentityVerifiedBy', 'mitoversoIdentityVerifiedAt', 'mitoversoIdentityVerifiedBy',
+          'extraServiceActivatedAt', 'scheduledAction', 'scheduledEffectiveDate', 'legacyMitoboxMigrationApprovedAt',
+          'legacyMitoboxMigrationApprovedBy', 'consolidatedAt', 'executionMode',
+          'bajaTadosiStartedAt', 'bajaRevocationStatus', 'bajaRevocationAt', 'bajaRevocationResolvedAt',
+          'bajaTadosiCorrectionPending', 'scheduledBajaClassPaths'
+        ])
         && (request.resource.data.get('type', '') != 'recuperacion' || validStudentRecoveryRequest(appId, gestionId, request.resource.data))
         && (!('type' in request.resource.data) || request.resource.data.type != 'alta_mitobox'
           || validMitoboxContractAcceptance(request.resource.data))
@@ -1001,6 +1038,7 @@ service cloud.firestore {
         && teacherInTeacherEmails(appId, request.resource.data)
         && resource.data.get('type', '') != 'alta_mitolocker' && request.resource.data.get('type', '') != 'alta_mitolocker'
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mitolockerContract'])
+        && (resource.data.get('type', '') != 'baja' || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['bajaTadosiStartedAt', 'bajaRevocationStatus', 'bajaRevocationAt', 'bajaRevocationResolvedAt', 'bajaTadosiCorrectionPending', 'scheduledBajaClassPaths']))
         && request.resource.data.get('notifiedAt', null) == resource.data.get('notifiedAt', null)
         && request.resource.data.teacherEmails == resource.data.teacherEmails
         && request.resource.data.studentId == resource.data.studentId
@@ -1011,7 +1049,7 @@ service cloud.firestore {
         && (resource.data.get('type', '') != 'alta_mitolocker'
           || (request.resource.data.get('adminCopySentAt', '') is string && request.resource.data.get('adminCopySentAt', '').size() <= 32
             && request.resource.data.get('adminCopyRecipient', '') is string && request.resource.data.get('adminCopyRecipient', '').size() <= 160))
-      );
+      ) || (resource.data.get('type', '') == 'baja' && studentReversesClassCancellation(appId));
       allow delete: if isAdmin();
 
       // El inventario físico se archiva por separado, con acceso administrativo.

@@ -101,7 +101,7 @@ export function getUpcomingPublicAvailability(clase, { today, endOfNextMonth, cl
     || (isExpansionDate(clase.startDate) && clase.startDate > today)) return null;
 
   const committed = (clase.students || []).filter(entry => isPublicExpansionSeat(entry, studentFor(entry), today));
-  if (!committed.some(entry => isActiveSeat(entry, studentFor(entry), today))) return null;
+  if (committed.length < capacity || !committed.some(entry => isActiveSeat(entry, studentFor(entry), today))) return null;
 
   const releases = [];
   for (const entry of committed) {
@@ -117,15 +117,14 @@ export function getUpcomingPublicAvailability(clase, { today, endOfNextMonth, cl
     if (nextSession && nextSession <= endOfNextMonth) releases.push({ date: nextSession, id: entry.scheduledGestionId });
   }
   releases.sort((a, b) => a.date.localeCompare(b.date));
-  const freeNow = Math.max(0, capacity - committed.length);
   const firstAvailable = releases.find(({ date }, index) => {
     const lastOnDate = releases[index + 1]?.date !== date;
-    return lastOnDate && capacity - committed.length + index + 1 > freeNow;
+    return lastOnDate && capacity - committed.length + index + 1 > 0;
   });
   if (!firstAvailable) return null;
   const confirmed = releases.filter(release => release.date <= firstAvailable.date);
   return {
-    publicData: { from: firstAvailable.date, plazas: capacity - committed.length + confirmed.length - freeNow },
+    publicData: { from: firstAvailable.date, plazas: capacity - committed.length + confirmed.length },
     cancellationIds: [...new Set(confirmed.map(item => item.id))]
   };
 }

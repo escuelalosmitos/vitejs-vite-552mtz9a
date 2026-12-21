@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { doc, runTransaction } from 'firebase/firestore';
 import { MapPin, Plus, Save, Trash2 } from 'lucide-react';
-import { formatBiMoney, getCenterExpenseLines, getExpenseLinesTotal } from './biExpenses.js';
+import { formatBiMoney, getCenterExpenseLines, getExpenseLinesTotal, sameCenterExpenseLines } from './biExpenses.js';
 
 export default function AdminCenterExpenses({ db, appId, centers, expensesByCenter }) {
   const [drafts, setDrafts] = useState({});
@@ -43,7 +43,7 @@ export default function AdminCenterExpenses({ db, appId, centers, expensesByCent
       const saved = await runTransaction(db, async transaction => {
         const current = (await transaction.get(reference)).data()?.byCenter || {};
         for (const [id, draft] of changes) {
-          if (JSON.stringify(current[id] ?? null) !== JSON.stringify(draft.baseline)) return false;
+          if (!sameCenterExpenseLines(current[id] ?? null, draft.baseline)) return false;
         }
         transaction.set(reference, { byCenter: { ...current, ...updates } }, { mergeFields: ['byCenter'] });
         return true;

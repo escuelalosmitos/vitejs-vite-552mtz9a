@@ -311,3 +311,11 @@ Al crear el contacto se envían su nombre y su teléfono. La corrección de un c
 Pasaron la compilación, 301 pruebas de aplicación, 61 pruebas de reglas y 12 de sincronización manual contra Firestore emulado y una agenda ficticia. Se comprobó que guardar una ficha no crea un trabajo, que volver a pulsar no duplica el contacto y que una corrección conserva el ID de Google. También se verificaron los reintentos, los números compartidos y el rechazo de sesiones ajenas a Admin.
 
 Quedan fuera la carga masiva, los borrados en Google y el envío de WhatsApp. Un plugin privado de Codex para consulta y reintentos autenticados queda como posible ampliación. Siguen pendientes la autorización OAuth de la cuenta del móvil, la publicación de las reglas y el portal y la prueba con un contacto piloto. Los pasos están en `DESPLIEGUE_SEGURO.md`.
+
+## Retirada y anulación de las bajas de clases
+
+Implementación local. En Inicio, el titular puede retirar una solicitud de baja de clases hasta el día 19 inclusive, hora de Madrid, mientras Administración no haya empezado a tramitarla en Tadosi. Desde el día 20, al empezar el trámite de Tadosi o al programar la baja, puede solicitar que se anule hasta la fecha efectiva. Las solicitudes que combinan clases y servicios se retiran o anulan juntas.
+
+Administración inicia la gestión de Tadosi desde el trámite y revisa las solicitudes de anulación en la bandeja. La programación y la anulación consultan el trámite vigente en una transacción. Al anular una baja programada se restauran únicamente las matrículas vinculadas a esa gestión y se comprueba el aforo con las altas futuras confirmadas. La sincronización habitual de la oferta web recoge el cambio. Si se ha intervenido en Tadosi, la bandeja conserva una revisión pendiente de la cuota hasta que Administración la marque como revisada.
+
+El borrador de Apps Script enlaza directamente con el trámite y vuelve a comprobar su vigencia antes de enviar el recordatorio. Sigue pendiente de autorización y activación.

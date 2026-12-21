@@ -26,6 +26,7 @@ import TeacherContactCard from './TeacherContactCard.jsx';
 import StudentInbox from './StudentInbox.jsx';
 import StudentLearningFollowup from './StudentLearningFollowup.jsx';
 import LogbookContent from './LogbookContent.jsx';
+import { getStudentBajaAction, isStudentClassBaja, submitStudentBajaAction } from './bajaRevocation.js';
 import { learningFollowupEnabled, learningMigrationClasses, learningMigrationClassPath, learningSchoolFollowup } from './learningFollowupClient.js';
 import { getGymusikInstruments } from './gymusikUtils.js';
 import { getExpansionStartDate, getPublicExpansionClasses, compareClassWeekdayAndTime } from './classExpansionUtils.js';
@@ -4808,9 +4809,11 @@ END:VCALENDAR`;
     })
     .sort((left, right) => String(right.absenceDate || right.gestion.date || '').localeCompare(String(left.absenceDate || left.gestion.date || '')))
     .slice(0, 6);
+  const [savingBajaAction, setSavingBajaAction] = useState('');
   const pendingProcedures = myGestiones.filter(g => g.status === 'pendiente' && g.studentVisible !== false && g.type !== 'aviso_ausencia');
-  const scheduledBajaGestion = myGestiones
-    .filter(g => g.type === 'baja' && ['completado', 'programada', 'programado'].includes(String(g.status || '').toLowerCase()))
+  const scheduledBajaGestiones = myGestiones
+    .filter(g => g.type === 'baja' && g.studentId === profile?.id && g.studentVisible !== false
+      && !g.consolidatedAt && ['completado', 'programada', 'programado'].includes(String(g.status || '').toLowerCase()))
     .map(g => ({
       ...g,
       effectiveDate: normalizeClassDate(g.scheduledEffectiveDate || g.bajaEffectiveDate || g.effectiveDate || g.scheduledBajaEffectiveDate || '')
@@ -4818,7 +4821,45 @@ END:VCALENDAR`;
     // Una gestión histórica sin fecha efectiva no demuestra que exista una
     // baja pendiente. Solo mostramos el aviso cuando hay una fecha vigente.
     .filter(g => Boolean(g.effectiveDate && g.effectiveDate >= todayStr))
-    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0] || null;
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const recentBajaDecisions = myGestiones.filter(g => g.studentId === profile?.id && isStudentClassBaja(g)
+    && ['withdrawn', 'approved'].includes(g.bajaRevocationStatus)
+    && Date.now() - (g.bajaRevocationResolvedAt?.toMillis?.() || g.bajaRevocationAt?.toMillis?.() || 0) <= 14 * 86400000);
+  const linkedBajaId = new URLSearchParams(window.location.search).get('baja');
+  const linkedBajaVisible = Boolean(linkedBajaId && [...scheduledBajaGestiones, ...pendingProcedures, ...recentBajaDecisions]
+    .some(gestion => gestion.id === linkedBajaId && gestion.studentId === profile?.id && isStudentClassBaja(gestion)));
+  useEffect(() => {
+    if (linkedBajaVisible) document.getElementById(`baja-${linkedBajaId}`)?.scrollIntoView({ block: 'center' });
+  }, [linkedBajaId, linkedBajaVisible, activeTab]);
+
+  const renderBajaRevocation = gestion => {
+    if (gestion.studentId !== profile?.id || !isStudentClassBaja(gestion)) return null;
+    if (gestion.bajaRevocationStatus === 'requested') return <p className="mt-2 text-sm">Anulación solicitada. Administración debe confirmarla. La solicitud de baja sigue vigente.</p>;
+    if (gestion.bajaRevocationStatus === 'rejected') return <p className="mt-2 text-sm">Administración ha rechazado la anulación. La solicitud de baja sigue vigente.</p>;
+    const action = getStudentBajaAction(gestion, getSchoolDate());
+    if (!action) return null;
+    const withdrawing = action === 'withdraw';
+    const submit = async () => {
+      if (savingBajaAction || !window.confirm(withdrawing ? '¿Retirar esta solicitud y conservar lo que pediste dar de baja?' : '¿Pedir a Administración que anule esta baja?')) return;
+      setSavingBajaAction(gestion.id);
+      try {
+        await submitStudentBajaAction({ db, appId, gestionId: gestion.id, studentId: profile.id, action });
+        showToast(withdrawing ? 'Solicitud retirada. Conservas tu plaza.' : 'Anulación solicitada a Administración.');
+      } catch (error) {
+        showToast(error.message || 'No se pudo actualizar la solicitud.', 'error');
+      } finally {
+        setSavingBajaAction('');
+      }
+    };
+    return <div className="mt-3 space-y-2">
+      <p className="text-xs">{withdrawing
+        ? 'Puedes retirarla hasta el día 19 inclusive mientras Administración no haya empezado a tramitarla.'
+        : 'Administración revisará la solicitud de anulación. Si la baja ya está programada, la plaza debe seguir disponible.'}</p>
+      <button type="button" onClick={submit} disabled={Boolean(savingBajaAction)} className="rounded-xl border border-current bg-white px-3 py-2 text-xs font-bold disabled:opacity-50">
+        {savingBajaAction === gestion.id ? 'Guardando…' : withdrawing ? 'Retirar mi solicitud' : 'Solicitar que se anule mi baja'}
+      </button>
+    </div>;
+  };
   const activeServicesForBaja = activeFixedServices(profile || {}).map(service => service.key === 'mitoverso'
     ? { ...service, monthlyFee: mitoversoMonthlyFee(fixedMyClasses.length > 0) }
     : service);
@@ -4873,7 +4914,6 @@ END:VCALENDAR`;
     })
     .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, 6);
-  const shouldShowBajaRevocationNotice = Boolean(profile?.scheduledBaja || scheduledBajaGestion);
   const pendingMitoversoSignup = hasPendingExtraSignup('mitoverso');
   const pendingMitoboxSignup = hasPendingExtraSignup('mitobox');
   const pendingMitolockerSignup = myGestiones.find(g => g.type === 'alta_mitolocker' && g.studentId === profile?.id && g.status === 'pendiente');
@@ -6560,14 +6600,19 @@ END:VCALENDAR`;
               </div>
             )}
 
-            {shouldShowBajaRevocationNotice && (
-              <div className="bg-orange-50 border-2 border-orange-200 text-orange-950 p-5 rounded-2xl text-xs font-bold leading-relaxed shadow-sm">
+            {scheduledBajaGestiones.map(gestion => (
+              <div key={gestion.id} id={`baja-${gestion.id}`} className="bg-orange-50 border-2 border-orange-200 text-orange-950 p-5 rounded-2xl text-xs font-bold leading-relaxed shadow-sm">
                 <strong className="font-black uppercase tracking-widest text-[11px] block mb-2 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4"/> Baja programada
                 </strong>
-                {scheduledBajaGestion && <p className="mb-2 whitespace-pre-line">{getStoredCancellationSummary(scheduledBajaGestion)}{scheduledBajaGestion.bajaClassEndDate ? `\nÚltimo día de clase · ${formatDateSpanish(scheduledBajaGestion.bajaClassEndDate)}` : ''}</p>}
-                Si cambias de opinión, puedes solicitar la revocación hasta el día 19 inclusive enviando un mensaje a Administración desde «Gestiones» → «Dudas u otras gestiones». La revocación no es automática y solo podrá aceptarse si la plaza continúa disponible.
+                <p className="mb-2 whitespace-pre-line">{getStoredCancellationSummary(gestion)}{gestion.bajaClassEndDate ? `\nÚltimo día de clase · ${formatDateSpanish(gestion.bajaClassEndDate)}` : ''}</p>
+                {renderBajaRevocation(gestion)}
               </div>
+            ))}
+            {profile?.scheduledBaja && scheduledBajaGestiones.length === 0 && scheduledBajaEffectiveDate > todayStr && (
+              <p className="rounded-2xl border border-orange-200 bg-orange-50 p-4 text-sm text-orange-950">
+                <strong>Baja programada.</strong> Fecha efectiva · {formatDateSpanish(scheduledBajaEffectiveDate)}.
+              </p>
             )}
 
             {!isServiceOnlyStudent && (!hasPlayedToday ? (
@@ -6850,7 +6895,7 @@ END:VCALENDAR`;
             </div>
             </>}
 
-            {(pendingProcedures.length > 0 || absenceTrackingItems.length > 0 || completedProcedureUpdates.length > 0) && (
+            {(pendingProcedures.length > 0 || absenceTrackingItems.length > 0 || completedProcedureUpdates.length > 0 || recentBajaDecisions.length > 0) && (
               <div className="bg-white rounded-3xl p-6 shadow-sm border border-zinc-200 mt-6">
                 <h3 className="font-black text-slate-800 uppercase tracking-tight text-lg mb-4 flex items-center gap-2">
                   <Clock className="w-5 h-5 text-amber-500"/> En Trámite
@@ -6918,13 +6963,20 @@ END:VCALENDAR`;
                       {proc.detail && <p className="mt-1.5 whitespace-pre-line text-xs text-zinc-600">{proc.detail}</p>}
                     </div>
                   ))}
+                  {recentBajaDecisions.map(proc => (
+                    <div key={proc.id} id={`baja-${proc.id}`} className="p-4 rounded-2xl border border-emerald-100 bg-emerald-50 text-emerald-900">
+                      <p className="text-xs font-black">{proc.bajaRevocationStatus === 'withdrawn' ? 'Solicitud de baja retirada' : 'Baja anulada por Administración'}</p>
+                      <p className="mt-1 text-xs">Conservas la plaza y los servicios incluidos en esa solicitud.</p>
+                    </div>
+                  ))}
                   {pendingProcedures.map(proc => (
-                    <div key={proc.id} className="p-4 bg-zinc-50 border border-zinc-100 rounded-2xl flex items-center justify-between">
+                    <div key={proc.id} id={proc.type === 'baja' ? `baja-${proc.id}` : undefined} className="p-4 bg-zinc-50 border border-zinc-100 rounded-2xl flex items-start justify-between gap-2">
                        <div>
                          <p className="text-xs font-black uppercase text-slate-800 tracking-tight">{proc.studentPortalTitle || proc.title}</p>
                          {['baja', 'baja_servicios'].includes(proc.type) && <p className="text-[11px] text-zinc-600 mt-1.5 whitespace-pre-line">{getStoredCancellationSummary(proc)}</p>}
                          {proc.studentPortalMessage && <p className="text-[11px] font-medium text-zinc-600 mt-1.5 leading-relaxed">{proc.studentPortalMessage}</p>}
                          <p className="text-[10px] font-bold text-zinc-500 uppercase mt-1">{proc.source === 'manual_admin' ? 'Abierto por Administración el' : 'Solicitado el'} {new Date(proc.date).toLocaleDateString('es-ES')}</p>
+                         {renderBajaRevocation(proc)}
                        </div>
                        <span className="text-[10px] font-black uppercase tracking-widest bg-blue-100 text-blue-700 px-3 py-1.5 rounded-lg">
                          En revisión

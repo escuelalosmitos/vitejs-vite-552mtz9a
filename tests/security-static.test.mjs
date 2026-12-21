@@ -139,7 +139,8 @@ test('las nuevas reformas mantienen cada aviso en su sección y evitan lecturas 
 
   assert.match(student, /window\.scrollTo\(\{ top: 0, left: 0, behavior: 'auto' \}\)/);
   assert.match(student, /type: 'otras_gestiones'/);
-  assert.match(student, /La revocación no es automática/);
+  assert.match(student, /Anulación solicitada\. Administración debe confirmarla/);
+  assert.match(student, /Retirar mi solicitud/);
   assert.match(student, /adminSeenAt: ''/);
 
   const absenceAlertBlock = teacher.slice(

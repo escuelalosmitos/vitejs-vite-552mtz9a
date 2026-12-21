@@ -3,6 +3,8 @@ import { mitolockerEvidenceError, downloadMitolockerContract, mitolockerModeLabe
 import { initializeGymusikCredits, gymusikCreditRef } from './gymusikCreditStore.js';
 import ClassInternalNotes from './ClassInternalNotes.jsx';
 import ClassProjectionDetail from './ClassProjectionDetail.jsx';
+import { getBajaEffectiveDate, hasBajaStarted, isStudentClassBaja, restoreBajaSeat } from './bajaRevocation.js';
+import { getSchoolDate } from './vacationChallengeUtils.js';
 import { classRosterMovements } from './classRosterTimeline.js';
 // AdminPortal · configuración multi-sede dinámica y compatible con datos heredados
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -13,7 +15,7 @@ import {
   ArrowRightLeft, PartyPopper, Palmtree, Lock, Trophy, Award, Gift, Star, 
   Target, Timer, BookOpen, AlertTriangle, Calculator, ChevronDown, ChevronUp, History, UserMinus, Info, Clock, CheckCircle, Ticket, Pencil, AlertCircle, Ghost, PlusCircle, MapPin, Globe, LayoutGrid, Save, TrendingUp, DollarSign, PieChart, Activity, Music, Minus, Snowflake, Send, Mail
 } from 'lucide-react';
-import { collection, doc, setDoc, updateDoc, deleteDoc, deleteField, onSnapshot, collectionGroup, writeBatch, getDoc, getDocs, getDocFromServer, getDocsFromServer, query, where, orderBy, limit, startAfter, runTransaction, Timestamp, arrayRemove } from 'firebase/firestore';
+import { collection, doc, setDoc, updateDoc, deleteDoc, deleteField, onSnapshot, collectionGroup, writeBatch, getDoc, getDocs, getDocFromServer, getDocsFromServer, query, where, orderBy, limit, startAfter, runTransaction, serverTimestamp, Timestamp, arrayRemove } from 'firebase/firestore';
 import { deleteObject, getBlob, ref as storageRef } from 'firebase/storage';
 import { buildMitoboxReservationId, buildMitoboxSlotId, calculateMitoboxAvailability, isActiveMitoboxReservation } from './mitoboxUtils';
 import { calculateHolidaySavings, calculateVacationPayroll } from './payrollVacationUtils';
@@ -6858,7 +6860,8 @@ Esto dejará su contador a cero sin borrar el historial.`)) return;
     return !gestion?.skipTadosi && target?.autoAdvanceStartDate !== true && TADOSI_REQUIRED_GESTION_TYPES.has(gestion?.type);
   };
   const isGestionTadosiDone = (gestion = {}) => Boolean(gestion?.tadosiDone || gestion?.tadosiDoneAt || gestion?.workflowStatus === 'tadosi_hecho' || gestion?.workflowStatus === 'listo_ejecucion');
-  const isGestionReadyForExecution = (gestion = {}) => (!gestionRequiresTadosi(gestion) || isGestionTadosiDone(gestion)) && (gestion.type !== 'alta_mitobox' || Boolean(gestion.mitoboxContract?.accepted && gestion.mitoboxIdentityVerifiedAt)) && (!gestion.mitoversoContract || Boolean(gestion.mitoversoContract.accepted && gestion.mitoversoIdentityVerifiedAt));
+  const isGestionReadyForExecution = (gestion = {}) => gestion.bajaRevocationStatus !== 'requested'
+    && (!gestionRequiresTadosi(gestion) || isGestionTadosiDone(gestion)) && (gestion.type !== 'alta_mitobox' || Boolean(gestion.mitoboxContract?.accepted && gestion.mitoboxIdentityVerifiedAt)) && (!gestion.mitoversoContract || Boolean(gestion.mitoversoContract.accepted && gestion.mitoversoIdentityVerifiedAt));
 
   const getGestionWorkflowLabel = (gestion = {}) => {
     if (gestion.status !== 'pendiente') return gestion.status || 'cerrado';
@@ -6877,6 +6880,24 @@ Esto dejará su contador a cero sin borrar el historial.`)) return;
 
     if (isGestionTadosiDone(gestion)) {
       alert('Este trámite ya está marcado como Tadosi hecho.');
+      return;
+    }
+
+    const ref = doc(db, 'artifacts', appId, 'gestiones', gestion.id);
+    if (gestion.type === 'baja' && isStudentClassBaja(gestion) && !hasBajaStarted(gestion)) {
+      if (!window.confirm('¿Empezar a tramitar esta baja en Tadosi? El alumno podrá pedir la anulación a Administración a partir de este momento.')) return;
+      try {
+        await runTransaction(db, async transaction => {
+          const current = (await transaction.get(ref)).data();
+          if (current?.status !== 'pendiente' || current.bajaRevocationStatus === 'requested') {
+            throw new Error('La solicitud ha cambiado. Revisa el trámite antes de actuar en Tadosi.');
+          }
+          if (!hasBajaStarted(current)) transaction.update(ref, { bajaTadosiStartedAt: serverTimestamp() });
+        });
+        alert('Tramitación iniciada. Puedes preparar la baja en Tadosi y luego marcarla como hecha.');
+      } catch (error) {
+        alert(error.message);
+      }
       return;
     }
 
@@ -6905,16 +6926,87 @@ Esto NO ejecuta cambios en clases. Solo deja el trámite listo para poder ejecut
       ? `\n\nAntes de confirmar: contrasta en Tadosi o en la documentación del Centro el nombre del Contratante «${(gestion.mitoboxContract || gestion.mitoversoContract).signerFullName}» y, si actúa por un menor, su representación. Al confirmar dejas registrada esta comprobación manual. No copies el DNI al portal.` : '';
     if (!window.confirm(confirmText + expansionDateNote + identityNote)) return;
 
-    await updateDoc(doc(db, 'artifacts', appId, 'gestiones', gestion.id), {
+    const tadosiUpdate = {
       ...(gestion.type === 'alta_mitobox' ? { mitoboxIdentityVerifiedAt: new Date().toISOString(), mitoboxIdentityVerifiedBy: user?.email || 'admin' } : {}),
       ...(gestion.mitoversoContract ? { mitoversoIdentityVerifiedAt: new Date().toISOString(), mitoversoIdentityVerifiedBy: user?.email || 'admin' } : {}),
       tadosiDone: true,
       tadosiDoneAt: new Date().toISOString(),
       tadosiDoneBy: user?.email || 'admin',
       workflowStatus: 'tadosi_hecho'
-    });
+    };
+    try {
+      if (gestion.type === 'baja' && isStudentClassBaja(gestion)) {
+        await runTransaction(db, async transaction => {
+          const current = (await transaction.get(ref)).data();
+          if (current?.status !== 'pendiente' || current.bajaRevocationStatus === 'requested') {
+            throw new Error('La solicitud ha cambiado. Revisa el trámite antes de marcar Tadosi.');
+          }
+          transaction.update(ref, tadosiUpdate);
+        });
+      } else {
+        await updateDoc(ref, tadosiUpdate);
+      }
+    } catch (error) {
+      alert(error.message);
+      return;
+    }
 
     alert('✅ Tadosi marcado como hecho. El trámite ya queda desbloqueado para ejecutar.');
+  };
+
+  const resolveBajaRevocation = async (gestion, approved) => {
+    const message = approved ? '¿Anular esta baja y conservar la matrícula?' : '¿Rechazar la solicitud de anulación? La baja seguirá su curso.';
+    if (!window.confirm(message)) return;
+    const ref = doc(db, 'artifacts', appId, 'gestiones', gestion.id);
+    const studentRef = doc(db, 'artifacts', appId, 'students', gestion.studentId);
+    try {
+      const needsTadosi = await runTransaction(db, async transaction => {
+        const current = (await transaction.get(ref)).data();
+        const scheduled = ['completado', 'programada', 'programado'].includes(current?.status);
+        const effectiveDate = current && getBajaEffectiveDate(current);
+        if (!current || current.studentId !== gestion.studentId || !isStudentClassBaja(current) || current.consolidatedAt
+          || (!approved && current.bajaRevocationStatus !== 'requested')
+          || (!scheduled && (current.status !== 'pendiente' || current.bajaRevocationStatus !== 'requested'))
+          || (approved && scheduled && (!isExpansionDate(effectiveDate) || effectiveDate <= getSchoolDate()))) {
+          throw new Error('La solicitud ya está resuelta o la baja ha entrado en vigor.');
+        }
+        if (approved && scheduled) {
+          if (!classesLoaded || startupLoadErrors.classes) throw new Error('Espera a que se carguen todas las clases.');
+          const candidatePaths = current.scheduledBajaClassPaths || allClasses.filter(clase => clase.students?.some(
+            entry => entry.id === current.studentId && entry.scheduledGestionId === gestion.id
+          )).map(clase => clase.refPath);
+          const paths = [...new Set(candidatePaths.filter(Boolean))];
+          if (!paths.length) throw new Error('No se han podido verificar las plazas originales de esta baja.');
+          const [student, ...classes] = await Promise.all([studentRef, ...paths.map(path => doc(db, path))]
+            .map(reference => transaction.get(reference)));
+          if (!student.exists() || student.data().globalStatus === 'baja' || classes.some(snapshot => !snapshot.exists())) {
+            throw new Error('Ha cambiado la matrícula original. Revisa la ficha antes de continuar.');
+          }
+          const restored = classes.map(snapshot => restoreBajaSeat(snapshot.data(), gestion.id, current.studentId, effectiveDate));
+          for (const [index, snapshot] of classes.entries()) {
+            transaction.update(snapshot.ref, withClassStudentIndex(restored[index]));
+          }
+          if (student.data().scheduledBajaSourceGestionId === gestion.id) {
+            transaction.update(studentRef, {
+              scheduledBaja: false, scheduledBajaScope: deleteField(), scheduledBajaAt: deleteField(),
+              scheduledBajaBy: deleteField(), scheduledBajaKeepsServices: deleteField(),
+              scheduledBajaClassEndDate: deleteField(), scheduledBajaEffectiveDate: deleteField(),
+              scheduledBajaSourceGestionId: deleteField()
+            });
+          }
+        }
+        const needsTadosi = approved && Boolean(current.bajaTadosiStartedAt
+          || isGestionTadosiDone(current) || (scheduled && gestionRequiresTadosi(current)));
+        transaction.update(ref, {
+          ...(approved ? { status: 'cancelado', workflowStatus: 'cancelado', bajaTadosiCorrectionPending: needsTadosi } : {}),
+          bajaRevocationStatus: approved ? 'approved' : 'rejected', bajaRevocationResolvedAt: serverTimestamp()
+        });
+        return needsTadosi;
+      });
+      alert(approved ? (needsTadosi ? 'Baja anulada. Revisa la cuota en Tadosi.' : 'Baja anulada.') : 'Solicitud de anulación rechazada.');
+    } catch (error) {
+      alert(error.message || 'No se pudo resolver la solicitud de anulación.');
+    }
   };
 
   const updateGestionStatus = async (gestionId, status, gestionData = null, options = {}) => {
@@ -6940,7 +7032,21 @@ Esto NO ejecuta cambios en clases. Solo deja el trámite listo para poder ejecut
 
     try {
       if (status !== 'completado' || !gestionData) {
-        await finalizeGestionStatus(gestionId, status, gestionData);
+          if (gestionData && isStudentClassBaja(gestionData)) {
+            const ref = doc(db, 'artifacts', appId, 'gestiones', gestionId);
+            await runTransaction(db, async transaction => {
+              const current = (await transaction.get(ref)).data();
+              if (current?.status !== 'pendiente' || current.bajaRevocationStatus === 'requested') {
+                throw new Error('El trámite ha cambiado. Resuelve primero la solicitud de anulación.');
+              }
+              transaction.update(ref, { status });
+            });
+            if (!gestionData.adminExecutionCopySentAt) await sendAdminGestionEmail({
+              gestion: { ...gestionData, id: gestionId }, phase: 'ejecutada', status
+            });
+          } else {
+            await finalizeGestionStatus(gestionId, status, gestionData);
+          }
         return notify(`Trámite marcado como ${status.toUpperCase()}.`);
       }
 
@@ -7124,15 +7230,49 @@ ${sourceClassLine || gestionData.sourceClassId || 'No indicada'}`);
         gestionData.cancelledServicesLabel = fixedServiceSummary(gestionData, studentInfo);
         Object.assign(scheduledExecutionUpdate, resolvedServiceScope, { cancelledServicesLabel: gestionData.cancelledServicesLabel });
 
-        if (canExecutePartialBaja && sourceClass && remainingFixedClasses.length > 0) {
-          const updatedList = (sourceClass.students || []).map(s =>
-            s.id === studentId ? applyScheduledEndToStudentEntry(s, scheduledEndDate, 'baja_parcial', gestionId) : s
-          );
-          await updateDoc(doc(db, sourceClass.refPath), withClassStudentIndex(updatedList));
+        const saveClassBajaSchedule = async (classes, reason, studentPatch, summary) => {
+          const gestionRef = doc(db, 'artifacts', appId, 'gestiones', gestionId);
+          const paths = [...new Set(classes.map(clase => clase.refPath))];
+          if (paths.some(path => !path)) throw new Error('Falta la ruta de una clase. Revisa las plazas antes de programar la baja.');
+          await runTransaction(db, async transaction => {
+            const [gestionSnapshot, ...classSnapshots] = await Promise.all([gestionRef, ...paths.map(path => doc(db, path))]
+              .map(reference => transaction.get(reference)));
+            const current = gestionSnapshot.data();
+            if (current?.status !== 'pendiente' || current.studentId !== studentId
+              || !isGestionReadyForExecution(current)) {
+              throw new Error('La solicitud ha cambiado. Revisa si sigue pendiente de ejecución o si el alumno ha pedido anularla.');
+            }
+            for (const snapshot of classSnapshots) {
+              const roster = snapshot.data()?.students;
+              if (!roster?.some(entry => entry.id === studentId && isFixedClassStudent(entry))) {
+                throw new Error('Ha cambiado la matrícula original. Vuelve a abrir la gestión.');
+              }
+              transaction.update(snapshot.ref, withClassStudentIndex(roster.map(entry =>
+                entry.id === studentId && isFixedClassStudent(entry)
+                  ? applyScheduledEndToStudentEntry(entry, scheduledEndDate, reason, gestionId) : entry
+              )));
+            }
+            if (studentPatch) transaction.update(doc(db, 'artifacts', appId, 'students', studentId), studentPatch);
+            transaction.update(gestionRef, {
+              ...scheduledExecutionUpdate, scheduledBajaClassPaths: paths, status: 'completado'
+            });
+          });
+          if (gestionData.adminExecutionCopySentAt) return;
+          const sent = await sendAdminGestionEmail({
+            gestion: { ...gestionData, ...scheduledExecutionUpdate, id: gestionId },
+            phase: 'ejecutada', status: 'completado', executionNotes: summary
+          });
+          if (sent) await updateDoc(gestionRef, {
+            adminExecutionCopySentAt: new Date().toISOString(), adminExecutionRecipient: ADMIN_GESTION_EMAIL,
+            adminExecutionStatus: 'completado'
+          });
+        };
+        const revocationInstructions = isStudentClassBaja(gestionData)
+          ? `Si cambias de opinión antes de la fecha efectiva, entra en Inicio y pulsa «Solicitar que se anule mi baja»: https://alumnos.escuelalosmitos.com/?baja=${encodeURIComponent(gestionId)}. Administración revisará si la plaza continúa disponible.` : '';
 
-          if (studentInfo?.globalStatus === 'baja') {
-            await updateDoc(doc(db, 'artifacts', appId, 'students', studentId), { globalStatus: 'activo' });
-          }
+        if (canExecutePartialBaja && sourceClass && remainingFixedClasses.length > 0) {
+          await saveClassBajaSchedule([sourceClass], 'baja_parcial', studentInfo?.globalStatus === 'baja' ? { globalStatus: 'activo' } : null,
+            `Baja parcial programada. Plaza: ${formatClassLine(sourceClass)}. Último día: ${formatDateSpanish(scheduledEndDate)}. Mantiene ${remainingFixedClasses.length} plaza(s) fija(s).`);
 
           await sendGroupedTeacherSummary({
             groupedClasses: groupClassesByTeacher([sourceClass]),
@@ -7166,37 +7306,23 @@ A partir de ${formatDateSpanish(scheduledEffectiveDate)} dejará de aparecer com
 
 Sigues activo/a en la escuela en el resto de clases que mantienes actualmente.
 
-Si cambias de opinión, puedes solicitar la revocación hasta el día 19 inclusive enviando un mensaje a Administración desde «Gestiones» → «Dudas u otras gestiones». La revocación no es automática y solo podrá aceptarse si la plaza continúa disponible.
+${revocationInstructions}
 
 Un saludo,
 Coordinación Los Mitos.`
           });
 
-          await finalizeGestionStatus(
-            gestionId,
-            'completado',
-            gestionData,
-            `Baja parcial programada. Plaza: ${formatClassLine(sourceClass)}. Último día: ${formatDateSpanish(scheduledEndDate)}. Mantiene ${remainingFixedClasses.length} plaza(s) fija(s).`,
-            scheduledExecutionUpdate
-          );
           return notify(`✅ Baja parcial programada. ${displayName} seguirá en ${formatClassLine(sourceClass)} hasta ${formatDateSpanish(scheduledEndDate)}. Desde ${formatDateSpanish(scheduledEffectiveDate)} dejará de aparecer en esa clase.`);
         }
 
         const classesWithStudent = getFixedStudentClasses(studentId);
         if (classesWithStudent.length === 0) {
-          await finalizeGestionStatus(gestionId, 'completado', gestionData, 'Baja archivada: el alumno no tenía plazas fijas activas.', scheduledExecutionUpdate);
+          await saveClassBajaSchedule([], 'baja_total', null, 'Baja archivada: el alumno no tenía plazas fijas activas.');
           return notify(`ℹ️ ${displayName} no tenía plazas fijas activas. El trámite queda archivado.`);
         }
 
         const groupedTeachers = groupClassesByTeacher(classesWithStudent);
-        for (let c of classesWithStudent) {
-          const updatedList = (c.students || []).map(s =>
-            s.id === studentId ? applyScheduledEndToStudentEntry(s, scheduledEndDate, 'baja_total', gestionId) : s
-          );
-          if (c.refPath) await updateDoc(doc(db, c.refPath), withClassStudentIndex(updatedList));
-        }
-
-        await updateDoc(doc(db, 'artifacts', appId, 'students', studentId), {
+        await saveClassBajaSchedule(classesWithStudent, 'baja_total', {
           globalStatus: studentInfo?.globalStatus === 'baja' ? 'baja' : 'activo',
           scheduledBaja: true,
           scheduledBajaScope: 'total',
@@ -7206,7 +7332,9 @@ Coordinación Los Mitos.`
           scheduledBajaSourceGestionId: gestionId,
           scheduledBajaAt: new Date().toISOString(),
           scheduledBajaBy: user?.email || 'admin'
-        });
+        }, isTotalBaja
+          ? `Baja total programada por solicitud explícita del alumno. Último día: ${formatDateSpanish(scheduledEndDate)}.`
+          : `Baja programada desde bandeja Admin. Último día: ${formatDateSpanish(scheduledEndDate)}.`);
 
         await sendGroupedTeacherSummary({
           groupedClasses: groupedTeachers,
@@ -7240,18 +7368,12 @@ ${isTotalBaja
   : hasScopedBaja && sourceClassLine
     ? `La plaza solicitada era:\n· ${sourceClassLine}\n\nAl ser tu última plaza fija, la baja queda programada como baja completa de Escuela Los Mitos.\n`
     : 'La baja queda programada según la normativa administrativa del centro.\n'}
-Si cambias de opinión, puedes solicitar la revocación hasta el día 19 inclusive enviando un mensaje a Administración desde «Gestiones» → «Dudas u otras gestiones». La revocación no es automática y solo podrá aceptarse si la plaza continúa disponible.
+${revocationInstructions}
 
 Un saludo,
 Coordinación Los Mitos.`
         });
 
-        await finalizeGestionStatus(gestionId, 'completado', gestionData, isTotalBaja
-          ? `Baja total programada por solicitud explícita del alumno. Último día: ${formatDateSpanish(scheduledEndDate)}${sourceClassLine ? `. Plaza de referencia: ${sourceClassLine}` : ''}`
-          : hasScopedBaja && sourceClassLine
-            ? `Baja total programada al ser última plaza fija. Último día: ${formatDateSpanish(scheduledEndDate)}. Plaza solicitada: ${sourceClassLine}`
-            : `Baja programada desde bandeja Admin. Último día: ${formatDateSpanish(scheduledEndDate)}`,
-          scheduledExecutionUpdate);
         return notify(`✅ Baja programada. ${displayName} conserva sus clases hasta ${formatDateSpanish(scheduledEndDate)} y dejará de aparecer desde ${formatDateSpanish(scheduledEffectiveDate)}. ${hasIndependentServices({ ...studentInfo, ...serviceCancellationPatch(gestionData, studentInfo) }) ? 'Conservará el acceso por sus servicios activos.' : 'El acceso se desactivará si no conserva clases ni servicios.'}`);
       }
       else if (type === 'mantenimiento') {
@@ -11446,7 +11568,12 @@ Coordinación Los Mitos.`
   );
   const readyPendingGestiones = pendingGestiones.filter(g => !['incidencia_ticket_asistencia', 'seguimiento_rentabilidad'].includes(g.type) && isGestionReadyForExecution(g));
   const blockedByTadosiGestiones = pendingGestiones.filter(g => !isGestionReadyForExecution(g));
-  const totalPendingInbox = pendingGestiones.length + pendingTeacherPanelTasks.length + scheduledGestionesProgramadas.length;
+  const pendingBajaRevocations = gestiones.filter(gestion => isStudentClassBaja(gestion) && !gestion.consolidatedAt
+    && ['pendiente', 'completado', 'programada', 'programado'].includes(gestion.status) && gestion.bajaRevocationStatus === 'requested');
+  const pendingBajaTadosiCorrections = gestiones.filter(gestion => gestion.type === 'baja' && gestion.bajaTadosiCorrectionPending === true);
+  const totalPendingInbox = pendingGestiones.length + pendingTeacherPanelTasks.length + scheduledGestionesProgramadas.length
+    + pendingBajaRevocations.filter(gestion => gestion.status !== 'pendiente' && !scheduledGestionesProgramadas.some(item => item.id === gestion.id)).length
+    + pendingBajaTadosiCorrections.length;
   const unreadWorkshopRegistrations = workshopRegistrations.filter(registration => !registration.adminSeenAt);
   const unreadAnnouncementResponses = [...pollResponses, ...callResponses].filter(response => !response.adminSeenAt);
   const unreadBoardIds = unreadBoardPublicationIds(pollResponses, callResponses);
@@ -15555,11 +15682,11 @@ ${startDateWarning}
                               {gestionRequiresTadosi(g) && (
                                 <button
                                   onClick={() => markGestionTadosiDone(g)}
-                                  disabled={isGestionTadosiDone(g)}
+                                  disabled={isGestionTadosiDone(g) || g.bajaRevocationStatus === 'requested'}
                                   className={`p-2 rounded-lg transition-colors ${isGestionTadosiDone(g) ? 'bg-emerald-100 text-emerald-700 opacity-80 cursor-default' : 'bg-amber-100 hover:bg-amber-200 text-amber-700'}`}
-                                  title={isGestionTadosiDone(g) ? 'Tadosi ya marcado como hecho' : 'Marcar Tadosi hecho'}
+                                  title={g.bajaRevocationStatus === 'requested' ? 'Resuelve primero la solicitud de anulación' : undefined}
                                 >
-                                  <DollarSign className="w-4 h-4"/> {isGestionTadosiDone(g) ? 'Tadosi hecho' : 'Marcar Tadosi'}
+                                  <DollarSign className="w-4 h-4"/> {isGestionTadosiDone(g) ? 'Tadosi hecho' : isStudentClassBaja(g) && !hasBajaStarted(g) ? 'Empezar trámite en Tadosi' : 'Marcar Tadosi'}
                                 </button>
                               )}
                               <button
@@ -16200,6 +16327,38 @@ ${startDateWarning}
               </div>
             </header>
 
+            {(pendingBajaRevocations.length > 0 || pendingBajaTadosiCorrections.length > 0) && (
+              <section className="rounded-2xl border border-amber-200 bg-white p-4 space-y-3">
+                <h3 className="font-black text-slate-900">Anulaciones de baja</h3>
+                {pendingBajaRevocations.map(gestion => (
+                  <div key={gestion.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 pt-3">
+                    <div className="text-sm">
+                      <p className="font-bold">{gestion.studentName || 'Alumno'} · {gestion.sourceClassLine || gestion.title}</p>
+                      <p>{gestion.status === 'pendiente' ? 'Baja en revisión' : `Baja efectiva el ${formatDateSpanish(getBajaEffectiveDate(gestion))}`}</p>
+                      {hasBajaStarted(gestion) && <p className="text-amber-800">Revisa la cuota en Tadosi si aceptas la anulación.</p>}
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-xs font-bold">
+                      <button type="button" className="rounded-lg bg-emerald-100 px-3 py-2 text-emerald-900 disabled:opacity-50" onClick={() => resolveBajaRevocation(gestion, true)}
+                        disabled={gestion.status !== 'pendiente' && getBajaEffectiveDate(gestion) <= getSchoolDate()}>Anular baja</button>
+                      <button type="button" className="rounded-lg border border-zinc-200 px-3 py-2" onClick={() => resolveBajaRevocation(gestion, false)}>Rechazar anulación</button>
+                    </div>
+                  </div>
+                ))}
+                {pendingBajaTadosiCorrections.map(gestion => (
+                  <div key={gestion.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 pt-3 text-sm">
+                    <p><strong>{gestion.studentName || 'Alumno'}</strong> · Baja anulada. Revisar la cuota en Tadosi.</p>
+                    <button type="button" className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-bold" onClick={async () => {
+                      if (!window.confirm('¿Has revisado la cuota en Tadosi para esta baja anulada?')) return;
+                      try {
+                        await updateDoc(doc(db, 'artifacts', appId, 'gestiones', gestion.id), { bajaTadosiCorrectionPending: false });
+                      } catch (error) {
+                        alert(error.message);
+                      }
+                    }}>Marcar Tadosi revisado</button>
+                  </div>
+                ))}
+              </section>
+            )}
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               <div className="bg-white border border-zinc-200 rounded-2xl p-4 shadow-sm">
                 <p className="text-[10px] font-black uppercase tracking-widest text-zinc-400">Pendientes totales</p>
@@ -16477,6 +16636,7 @@ ${startDateWarning}
                                     <span className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest ${isDue ? 'bg-fuchsia-100 text-fuchsia-700' : 'bg-violet-100 text-violet-700'}`}>
                                       {isDue ? 'Vencida · lista' : 'Programada'}
                                     </span>
+                                    {!isDue && isStudentClassBaja(g) && <button type="button" className="block ml-auto mt-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-bold" onClick={() => resolveBajaRevocation(g, true)}>Anular baja programada</button>}
                                   </td>
                                 </tr>
                               );

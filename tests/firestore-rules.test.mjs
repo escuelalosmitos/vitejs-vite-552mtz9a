@@ -620,6 +620,44 @@ test('las reglas aíslan visitante, alumno, profesor y administrador', async t =
       await assertFails(deleteDoc(doc(owner, path, 'aviso-1')));
     });
 
+    await t.test('retirada y solicitud de anulación solo para el titular y en el estado permitido', async () => {
+      const owner = authenticated(testEnv, STUDENT);
+      const other = authenticated(testEnv, OTHER_STUDENT);
+      const beforeCutoff = Number(getSchoolDate().slice(8)) <= 19;
+      const pending = { type: 'baja', studentId: STUDENT.id, studentEmail: STUDENT.email, status: 'pendiente', cancelClasses: true };
+      await testEnv.withSecurityRulesDisabled(async context => {
+        const seed = context.firestore();
+        await Promise.all(Object.entries({
+          withdrawal: pending,
+          started: { ...pending, bajaTadosiStartedAt: Timestamp.now() },
+          scheduled: { ...pending, status: 'completado', scheduledEffectiveDate: '2099-12-01' },
+          expired: { ...pending, status: 'completado', scheduledEffectiveDate: '2020-12-01' },
+          family: { ...pending, studentId: OTHER_STUDENT.id, bajaTadosiStartedAt: Timestamp.now() },
+          services: { ...pending, type: 'baja_servicios', cancelClasses: false }
+        }).map(([id, data]) => setDoc(doc(seed, ROOT + '/gestiones/baja-' + id), data)));
+      });
+      const ref = (db, id) => doc(db, ROOT + '/gestiones/baja-' + id);
+      const request = () => ({ bajaRevocationStatus: 'requested', bajaRevocationAt: serverTimestamp() });
+      const withdraw = () => ({ bajaRevocationStatus: 'withdrawn', bajaRevocationAt: serverTimestamp(), status: 'cancelado' });
+      await assertFails(updateDoc(ref(other, 'started'), request()));
+      await assertFails(updateDoc(ref(owner, 'family'), request()));
+      await assertFails(updateDoc(ref(owner, 'started'), withdraw()));
+      await assertFails(updateDoc(ref(owner, 'scheduled'), { ...request(), status: 'cancelado' }));
+      await assertFails(updateDoc(ref(owner, 'scheduled'), { ...request(), scheduledEffectiveDate: '2099-12-31' }));
+      await assertFails(updateDoc(ref(owner, 'expired'), request()));
+      await assertFails(updateDoc(ref(owner, 'services'), request()));
+      await assertSucceeds(updateDoc(ref(owner, 'scheduled'), request()));
+      await assertFails(updateDoc(ref(owner, 'scheduled'), request()));
+      await assertSucceeds(updateDoc(ref(owner, 'started'), request()));
+      if (beforeCutoff) {
+        await assertFails(updateDoc(ref(owner, 'withdrawal'), request()));
+        await assertSucceeds(updateDoc(ref(owner, 'withdrawal'), withdraw()));
+      } else {
+        await assertFails(updateDoc(ref(owner, 'withdrawal'), withdraw()));
+        await assertSucceeds(updateDoc(ref(owner, 'withdrawal'), request()));
+      }
+    });
+
     await t.test('la hora de recepción de una ausencia es del servidor y los avisos antiguos siguen admitidos', async () => {
       const student = authenticated(testEnv, STUDENT);
       const notice = { type: 'aviso_ausencia', status: 'pendiente', studentId: STUDENT.id, studentEmail: STUDENT.email };

@@ -17,7 +17,34 @@ export function getExpenseLinesTotal(lines) {
   return lines.reduce((total, line) => total + toCents(line.amount), 0) / 100;
 }
 
-export function calculateBiExpenses(porSede, centers, expensesByCenter, sharedAmount) {
+export function getSharedExpenseAllocation(saved, legacySettings = {}) {
+  return {
+    otherMonthlyAmount: toCents(saved?.otherMonthlyAmount ?? legacySettings.gastosFijos?.global) / 100,
+    pacoMonthlySalary: Math.max(0, toCents(saved?.pacoMonthlySalary)) / 100,
+    notes: String(saved?.notes ?? legacySettings.fixedCostsNotes ?? '')
+  };
+}
+
+function allocateExpense(cents, rows, weight) {
+  const totalWeight = rows.reduce((sum, row) => sum + row[weight], 0);
+  if (totalWeight <= 0) return { byName: new Map(), unallocated: cents };
+
+  const amount = Math.abs(cents);
+  const recipients = rows.filter(row => row[weight] > 0).map(row => {
+    const share = amount * (row[weight] / totalWeight);
+    const whole = Math.floor(share);
+    return { name: row.name, whole, fraction: share - whole };
+  }).sort((a, b) => b.fraction - a.fraction);
+  // Distribuye los céntimos sobrantes por los mayores restos para cuadrar el total.
+  const remainder = amount - recipients.reduce((sum, row) => sum + row.whole, 0);
+  const sign = cents < 0 ? -1 : 1;
+  return {
+    byName: new Map(recipients.map(({ name, whole }, index) => [name, sign * (whole + (index < remainder ? 1 : 0))])),
+    unallocated: 0
+  };
+}
+
+export function calculateBiExpenses(porSede, centers, expensesByCenter, sharedAmount, pacoMonthlySalary = 0) {
   const localCosts = new Map();
   for (const center of centers.filter(center => center.status === 'active')) {
     const cents = toCents(getExpenseLinesTotal(getCenterExpenseLines(center, expensesByCenter)));
@@ -25,33 +52,31 @@ export function calculateBiExpenses(porSede, centers, expensesByCenter, sharedAm
   }
 
   const sharedCents = toCents(sharedAmount);
+  const pacoSalaryCents = Math.max(0, toCents(pacoMonthlySalary));
   const rows = Object.entries(porSede).map(([name, stats]) => ({
-    name, stats, revenue: Math.max(0, toCents(stats.ingresos)), allocated: 0
+    name, stats, revenue: Math.max(0, toCents(stats.ingresos)), pacoHours: Math.max(0, Number(stats.horasSemanalesPaco) || 0)
   }));
-  const totalRevenue = rows.reduce((sum, row) => sum + row.revenue, 0);
-  if (totalRevenue > 0) {
-    const amount = Math.abs(sharedCents);
-    const recipients = rows.filter(row => row.revenue > 0).map(row => {
-      const share = amount * (row.revenue / totalRevenue);
-      row.allocated = Math.floor(share);
-      return { row, fraction: share - row.allocated };
-    }).sort((a, b) => b.fraction - a.fraction);
-    // Assign remaining cents by largest fractional share so the allocation balances exactly.
-    const remainder = amount - recipients.reduce((sum, { row }) => sum + row.allocated, 0);
-    for (const { row } of recipients.slice(0, remainder)) row.allocated += 1;
-  }
+  const shared = allocateExpense(sharedCents, rows, 'revenue');
+  const salary = allocateExpense(pacoSalaryCents, rows, 'pacoHours');
 
   const totalLocalCents = [...localCosts.values()].reduce((sum, amount) => sum + amount, 0);
   return {
     gastosPropiosTotal: totalLocalCents / 100,
-    gastosCompartidosTotal: sharedCents / 100,
-    gastosCompartidosSinRepartir: totalRevenue > 0 ? 0 : sharedCents / 100,
-    totalFijos: (totalLocalCents + sharedCents) / 100,
-    porSede: Object.fromEntries(rows.map(({ name, stats, allocated }) => {
+    gastosCompartidosTotal: (sharedCents + pacoSalaryCents) / 100,
+    otrosGastosCompartidosTotal: sharedCents / 100,
+    sueldoPacoTotal: pacoSalaryCents / 100,
+    gastosCompartidosSinRepartir: (shared.unallocated + salary.unallocated) / 100,
+    otrosGastosCompartidosSinRepartir: shared.unallocated / 100,
+    sueldoPacoSinRepartir: salary.unallocated / 100,
+    totalFijos: (totalLocalCents + sharedCents + pacoSalaryCents) / 100,
+    porSede: Object.fromEntries(rows.map(({ name, stats }) => {
       const gastosPropios = (localCosts.get(name) || 0) / 100;
-      const gastosCompartidos = (sharedCents < 0 ? -allocated : allocated) / 100;
+      const sharedAllocated = shared.byName.get(name) || 0;
+      const salaryAllocated = salary.byName.get(name) || 0;
+      const gastosCompartidos = (sharedAllocated + salaryAllocated) / 100;
       const margenPropio = stats.ingresos - stats.costesProf - gastosPropios;
-      return [name, { ...stats, gastosPropios, gastosCompartidos, margenPropio, resultadoTrasCompartidos: margenPropio - gastosCompartidos }];
+      return [name, { ...stats, gastosPropios, gastosCompartidos, otrosGastosCompartidos: sharedAllocated / 100,
+        sueldoPacoImputado: salaryAllocated / 100, margenPropio, resultadoTrasCompartidos: margenPropio - gastosCompartidos }];
     }))
   };
 }

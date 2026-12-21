@@ -7,7 +7,7 @@ import * as utils from '../src/components/fixedServicesUtils.js';
 import * as locker from '../src/components/mitolockerContractUtils.js';
 import { describeCancellation } from '../src/components/schoolWorkflowUtils.js';
 import { classRosterMovements } from '../src/components/classRosterTimeline.js';
-import { calculateBiExpenses } from '../src/components/biExpenses.js';
+import { calculateBiExpenses, getSharedExpenseAllocation } from '../src/components/biExpenses.js';
 const sources = await Promise.all(['AdminPortal.jsx', 'StudentPortal.jsx', '../App.jsx'].map(name => readFile(`src/components/${name}`, 'utf8')));
 const asts = sources.map(source => parse(source, {ecmaVersion:'latest',sourceType:'module',range:true,ecmaFeatures:{jsx:true}}));
 function expression(index, name) {
@@ -289,7 +289,7 @@ function biContext(gestiones=[]) {
   return {...utils, cleanInstrumentName, instrumentNameKey, defaultInstrumentos: [], console,todayStr:'2026-11-04',currentMonthStartStr:'2026-11-01',currentMonthEndStr:'2026-11-30',
     temporaryRelocations:[],temporaryClassChanges:[],isPunctualClass:()=>false,isFixedClassStudent:()=>true,isStudentClassCommittedOnDate:()=>true,hasStudentClassEndedBeforeDate:()=>false,getStudentClassStartDate:()=>'',getStudentClassEndDate:()=>'',isPendingClassStartEntry:()=>false,getClassCenterName:()=> 'Reus',centerNamesForReporting:['Reus'],settings:{gastosFijos:{}},centers:[],gestiones,
     normalizeGestionDateString:value=>value,normalizeTeacherKey:value=>String(value).toLowerCase(),getOfficialTeacherName:value=>value,
-    calculateBiExpenses, centerExpenses: {},
+    calculateBiExpenses, getSharedExpenseAllocation, centerExpenses: {}, sharedExpenseAllocation: null,
     MAINTENANCE_MONTHLY_FEE:15,BI_WEEKS_PER_MONTH:4.33,
     EXTRA_SERVICE_CONFIG_BY_TYPE:{alta_mitobox:{monthlyFee:35},alta_mitoverso:{monthlyFee:15}}
   };
@@ -354,6 +354,75 @@ test('un periodo sin ingresos conserva el gasto compartido en el global y una se
   assert.equal(costs.totalFijos, 35);
   assert.equal(costs.porSede.Reus.margenPropio, -20);
   assert.equal(costs.porSede.Reus.resultadoTrasCompartidos, -20);
+});
+
+test('el sueldo se imputa por horas lectivas y el resto por ingresos en el BI actual y proyectado', () => {
+  const context = biContext();
+  context.centerNamesForReporting = ['Tarragona', 'Reus'];
+  context.centers = [
+    { id: 'tarragona', name: 'Tarragona', status: 'active', fixedMonthlyCost: 40 },
+    { id: 'reus', name: 'Reus', status: 'active', fixedMonthlyCost: 50 }
+  ];
+  context.getClassCenterName = row => row.sede;
+  context.getStudentClassStartDate = entry => entry.classStartDate || '';
+  context.settings.gastosFijos = { global: 160 };
+  const classesSnapshot = [
+    { id: 't1', teacher: 'Paco', sede: 'Tarragona', duration: 120, cuotaBase: 300, students: [{ id: 's1' }] },
+    { id: 'r1', teacher: 'Paco', sede: 'Reus', duration: 60, cuotaBase: 300, students: [{ id: 's2' }] },
+    { id: 'r2', teacher: 'Paco', sede: 'Reus', duration: 60, cuotaBase: 100, students: [{ id: 's3', classStartDate: '2026-12-04' }] },
+    { id: 'paused', teacher: 'Paco', sede: 'Reus', duration: 240, cuotaBase: 400, students: [] },
+    { id: 'other', teacher: 'Otra docente', sede: 'Reus', duration: 60, cuotaBase: 300, students: [{ id: 's4' }] }
+  ];
+  const calculate = load(0, 'buildBusinessIntelligence', context);
+  const legacy = calculate({ classesSnapshot });
+  context.sharedExpenseAllocation = { otherMonthlyAmount: 40, pacoMonthlySalary: 120 };
+  const actual = calculate({ classesSnapshot });
+  const projected = calculate({ classesSnapshot, referenceDate: '2026-12-31',
+    periodStart: '2026-12-01', periodEnd: '2026-12-31', mode: 'proyeccion_pendientes' });
+  assert.equal(legacy.gastosCompartidosTotal, 160);
+  assert.equal(actual.gastosCompartidosTotal, 160);
+  assert.equal(actual.beneficioNeto, legacy.beneficioNeto);
+  assert.equal(actual.costeTotalProfesores, legacy.costeTotalProfesores);
+  assert.equal(actual.porSede.Reus.horasSemanalesPaco, 1);
+  assert.equal(actual.porSede.Reus.sueldoPacoImputado, 40);
+  assert.equal(actual.porSede.Tarragona.sueldoPacoImputado, 80);
+  assert.equal(actual.porSede.Reus.otrosGastosCompartidos, 26.67);
+  assert.equal(projected.porSede.Reus.horasSemanalesPaco, 2);
+  assert.equal(projected.porSede.Reus.sueldoPacoImputado, 60);
+  assert.equal(projected.porSede.Reus.otrosGastosCompartidos, 28);
+  for (const result of [actual, projected]) {
+    assert.equal(result.totalFijos, 250);
+    assert.equal(result.porSede.Reus.gastosCompartidos + result.porSede.Tarragona.gastosCompartidos, 160);
+    assert.ok(Math.abs(result.porSede.Reus.resultadoTrasCompartidos + result.porSede.Tarragona.resultadoTrasCompartidos - result.beneficioNeto) < 1e-8);
+  }
+
+  Object.assign(context, {
+    doesTemporaryChangeBelongToClass: (change, clase) => change.classId === clase.id,
+    isTemporaryClassChangeClosed: () => false,
+    normalizeTemporaryClassChangeDate: value => value,
+    getDateDayIndex: value => new Date(value + 'T12:00:00Z').getUTCDay(),
+    addDaysToLocalDateString: (value, days) => new Date(Date.parse(value) + days * 86400000).toISOString().slice(0, 10),
+    temporaryClassChanges: [{ classId: 't1', teacher: 'Paco', sede: 'Reus', dayOfWeek: 2, from: '2026-11-03', until: '2026-11-03' }]
+  });
+  const moved = calculate({ classesSnapshot });
+  const movedHours = 2 / context.BI_WEEKS_PER_MONTH;
+  assert.ok(Math.abs(moved.porSede.Reus.horasSemanalesPaco - (1 + movedHours)) < 1e-8);
+  assert.ok(Math.abs(moved.porSede.Tarragona.horasSemanalesPaco - (2 - movedHours)) < 1e-8);
+  assert.equal(moved.costeTotalProfesores, actual.costeTotalProfesores);
+  assert.equal(moved.beneficioNeto, actual.beneficioNeto);
+});
+
+test('el sueldo conserva el coste global si Paco no tiene horas y se imputa aunque falten ingresos', () => {
+  const rows = { Reus: { ingresos: 100, costesProf: 10 }, Tarragona: { ingresos: 0, costesProf: 0 } };
+  const missingHours = calculateBiExpenses(rows, [], {}, 20, 100);
+  assert.equal(missingHours.totalFijos, 120);
+  assert.equal(missingHours.sueldoPacoSinRepartir, 100);
+  assert.equal(missingHours.porSede.Reus.gastosCompartidos, 20);
+  rows.Tarragona.horasSemanalesPaco = 1;
+  const split = calculateBiExpenses(rows, [], {}, 20, 100);
+  assert.equal(split.sueldoPacoSinRepartir, 0);
+  assert.equal(split.porSede.Tarragona.sueldoPacoImputado, 100);
+  assert.equal(split.porSede.Tarragona.otrosGastosCompartidos, 0);
 });
 
 test('el reparto de céntimos suma el importe exacto y no usa sedes sin ingresos', () => {

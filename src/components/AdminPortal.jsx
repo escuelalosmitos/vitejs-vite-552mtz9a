@@ -39,7 +39,8 @@ import { normalizeContactPhone } from './studentContactPhoneUtils.js';
 import { invalidContactPhoneMessage, saveNewStudentWithPhone } from './adminStudentContactStore.js';
 import AdminContactSyncButton from './AdminContactSyncButton.jsx';
 import AdminCenterExpenses from './AdminCenterExpenses.jsx';
-import { calculateBiExpenses, formatBiMoney, getCenterExpenseLines, getExpenseLinesTotal } from './biExpenses.js';
+import AdminSharedExpenses from './AdminSharedExpenses.jsx';
+import { calculateBiExpenses, formatBiMoney, getCenterExpenseLines, getExpenseLinesTotal, getSharedExpenseAllocation } from './biExpenses.js';
 import ResponsiveAdminDetail from './ResponsiveAdminDetail.jsx';
 import { getExpansionStartDate, getExpansionDateError, buildPublicClassSelectionId, getPublishedExpansionClass, isPublicExpansionSeat, isExpansionDate, getUpcomingPublicAvailability, isExecutedPublicCancellation } from './classExpansionUtils.js';
 import { formatLocatorTurn, locatorClassSignature, locatorStudentPlanningData, buildLocatorEmailPayload } from './locatorEmailUtils.js';
@@ -2251,6 +2252,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
   const [startupRetryVersion, setStartupRetryVersion] = useState(0);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [centerExpenses, setCenterExpenses] = useState(null);
+  const [sharedExpenseAllocation, setSharedExpenseAllocation] = useState(null);
   const [studentsLoaded, setStudentsLoaded] = useState(false);
   const [classesLoaded, setClassesLoaded] = useState(false);
   const [ticketsLoaded, setTicketsLoaded] = useState(false);
@@ -2649,7 +2651,10 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       setSettingsLoaded(true);
     });
     const unsubCenterExpenses = subscribeStartupSource('centerExpenses', doc(db, 'artifacts', appId, 'roleData', 'centerExpenses'), snapshot => {
-      if (snapshot.metadata?.fromCache !== true) setCenterExpenses(snapshot.data()?.byCenter || {});
+      if (snapshot.metadata?.fromCache === true) return;
+      const costs = snapshot.data();
+      setCenterExpenses(costs?.byCenter || {});
+      setSharedExpenseAllocation(costs?.sharedAllocation || null);
     });
     const unsubClasses = subscribeStartupSource('classes', collectionGroup(db, 'recurringClasses'), snap => {
       setAllClasses(snap.docs.map(d => ({ ...d.data(), id: d.id, refPath: d.ref.path })));
@@ -4627,7 +4632,8 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       clasesOperativas: 0,
       clasesHibernadas: 0,
       horasSemanalesOperativas: 0,
-      horasSemanalesHibernadas: 0
+      horasSemanalesHibernadas: 0,
+      horasSemanalesPaco: 0
     });
     const createTeacherStats = () => ({
       ingresos: 0,
@@ -4669,6 +4675,10 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     const legacyMaintenanceStudents = new Set();
     const teacherHourlyCost = Number(settings.costeEmpresa || 23.84);
     const pacoTeacherKey = normalizeTeacherKey('Paco');
+    const addPacoTeachingHours = (center, hoursMonthly) => {
+      if (!porSede[center]) porSede[center] = createSedeStats();
+      porSede[center].horasSemanalesPaco += hoursMonthly / BI_WEEKS_PER_MONTH;
+    };
     const getStudentInfoForBI = studentId => studentById.get(studentId) || {};
     const getStudentIdentityKey = (student = {}, fallback = '') => {
       const emailKey = String(student.email || '').trim().toLowerCase();
@@ -4783,13 +4793,16 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       }
       return count;
     };
-    const getClassTeacherCostShares = (clase, isClassOperative, durationHours) => {
+    const getClassTeacherCostShares = (clase, isClassOperative, durationHours, officialCenter) => {
       if (!isClassOperative) return [];
       const officialTeacher = getOfficialTeacherName(clase.teacher, 'Sin Asignar');
       const officialKey = normalizeTeacherKey(officialTeacher) || 'sin-asignar';
+      const monthlyHours = durationHours * BI_WEEKS_PER_MONTH;
+      let pacoHoursLeftAtOfficialCenter = officialKey === pacoTeacherKey ? monthlyHours : 0;
+      if (pacoHoursLeftAtOfficialCenter > 0) addPacoTeachingHours(officialCenter, monthlyHours);
       const shares = new Map([[officialKey, {
         teacher: officialTeacher,
-        hoursMonthly: durationHours * BI_WEEKS_PER_MONTH,
+        hoursMonthly: monthlyHours,
         sessionsSubstituted: 0,
         isSubstitute: false
       }]]);
@@ -4800,7 +4813,9 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
         .forEach(change => {
           const substituteTeacher = getOfficialTeacherName(change.teacher || clase.teacher, officialTeacher);
           const substituteKey = normalizeTeacherKey(substituteTeacher) || officialKey;
-          if (substituteKey === officialKey) return;
+          const teachingCenter = change.centerId || change.sede ? getClassCenterName(change) : officialCenter;
+          const movesPacoBetweenCenters = officialKey === pacoTeacherKey && teachingCenter !== officialCenter;
+          if (substituteKey === officialKey && !movesPacoBetweenCenters) return;
           const changeFrom = normalizeTemporaryClassChangeDate(change.from);
           const changeUntil = normalizeTemporaryClassChangeDate(change.until);
           const overlapStartCandidates = [periodStart, changeFrom].filter(Boolean).sort();
@@ -4812,6 +4827,15 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
           const officialShare = shares.get(officialKey);
           const transferableHours = Math.min(sessionCount * durationHours, Math.max(officialShare?.hoursMonthly || 0, 0));
           if (transferableHours <= 0) return;
+          if (officialKey === pacoTeacherKey) {
+            const movedHours = Math.min(transferableHours, pacoHoursLeftAtOfficialCenter);
+            addPacoTeachingHours(officialCenter, -movedHours);
+            pacoHoursLeftAtOfficialCenter -= movedHours;
+            if (substituteKey === pacoTeacherKey) addPacoTeachingHours(teachingCenter, movedHours);
+          } else if (substituteKey === pacoTeacherKey) {
+            addPacoTeachingHours(teachingCenter, transferableHours);
+          }
+          if (substituteKey === officialKey) return;
           officialShare.hoursMonthly -= transferableHours;
           officialShare.sessionsSubstituted += sessionCount;
           const substituteShare = shares.get(substituteKey) || {
@@ -4890,7 +4914,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       const duracionHoras = (Number(c.duration) || 60) / 60;
       const horasComputables = isClassOperative ? duracionHoras : 0;
       const horasHibernadas = isClassOperative ? 0 : duracionHoras;
-      const teacherCostShares = getClassTeacherCostShares(c, isClassOperative, duracionHoras);
+      const teacherCostShares = getClassTeacherCostShares(c, isClassOperative, duracionHoras, sedeKey);
       const coste = teacherCostShares.reduce((sum, share) => sum + share.cost, 0);
       const beneficio = ingresos - coste;
       const officialTeacher = getOfficialTeacherName(c.teacher, 'Sin Asignar');
@@ -5037,7 +5061,8 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
 
     clasesRentabilidad.sort((a, b) => b.beneficio - a.beneficio);
     const totalIngresos = totalIngresosClases + ingresosMantenimiento + ingresosExtras;
-    const expenses = calculateBiExpenses(porSede, centers, centerExpenses || {}, settings.gastosFijos?.global);
+    const shared = getSharedExpenseAllocation(sharedExpenseAllocation, settings);
+    const expenses = calculateBiExpenses(porSede, centers, centerExpenses || {}, shared.otherMonthlyAmount, shared.pacoMonthlySalary);
 
     return {
       mode,
@@ -5091,7 +5116,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     periodStart: currentMonthStartStr,
     periodEnd: currentMonthEndStr,
     mode: 'actual'
-  }), [recurringClassesOnly, students, maintenancePeriods, temporaryRelocations, temporaryClassChanges, settings, centerExpenses, gestiones, todayStr, currentMonthStartStr, currentMonthEndStr, officialTeacherNameMap]);
+  }), [recurringClassesOnly, students, maintenancePeriods, temporaryRelocations, temporaryClassChanges, settings, centerExpenses, sharedExpenseAllocation, gestiones, todayStr, currentMonthStartStr, currentMonthEndStr, officialTeacherNameMap]);
 
   const confirmedNextMonthBusinessIntelligence = useMemo(() => buildBusinessIntelligence({
     classesSnapshot: biProjectionInputs.confirmed.classes,
@@ -5102,7 +5127,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     periodEnd: nextMonthEndStr,
     mode: 'proyeccion_confirmada',
     projectionMeta: biProjectionInputs.meta
-  }), [biProjectionInputs, temporaryRelocations, temporaryClassChanges, settings, centerExpenses, nextMonthStartStr, nextMonthEndStr, biProjectionDate, officialTeacherNameMap]);
+  }), [biProjectionInputs, temporaryRelocations, temporaryClassChanges, settings, centerExpenses, sharedExpenseAllocation, nextMonthStartStr, nextMonthEndStr, biProjectionDate, officialTeacherNameMap]);
 
   const projectedBusinessIntelligence = useMemo(() => buildBusinessIntelligence({
     classesSnapshot: biProjectionInputs.potential.classes,
@@ -5113,7 +5138,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     periodEnd: nextMonthEndStr,
     mode: 'proyeccion_pendientes',
     projectionMeta: biProjectionInputs.meta
-  }), [biProjectionInputs, temporaryRelocations, temporaryClassChanges, settings, centerExpenses, nextMonthStartStr, nextMonthEndStr, biProjectionDate, officialTeacherNameMap]);
+  }), [biProjectionInputs, temporaryRelocations, temporaryClassChanges, settings, centerExpenses, sharedExpenseAllocation, nextMonthStartStr, nextMonthEndStr, biProjectionDate, officialTeacherNameMap]);
 
   const currentMonthAvoidedCompanyCost = useMemo(() => {
     const month = String(currentMonthStartStr || '').slice(0, 7);
@@ -9678,6 +9703,10 @@ Coordinación Los Mitos.`
       ...(businessIntelligence.gastosPropiosTotal !== undefined ? [
         `  Gastos propios de las sedes: ${money(businessIntelligence.gastosPropiosTotal)}`,
         `  Gastos compartidos: ${money(businessIntelligence.gastosCompartidosTotal)}`,
+        ...(businessIntelligence.sueldoPacoTotal > 0 ? [
+          `    Otros gastos compartidos por ingresos: ${money(businessIntelligence.otrosGastosCompartidosTotal)}`,
+          `    Sueldo de Paco por horas de docencia: ${money(businessIntelligence.sueldoPacoTotal)}`
+        ] : []),
         ...(businessIntelligence.gastosCompartidosSinRepartir ? [`  Gastos compartidos sin repartir: ${money(businessIntelligence.gastosCompartidosSinRepartir)}`] : [])
       ] : []),
       `Resultado estimado: ${money(businessIntelligence.beneficioNeto)}`,
@@ -9709,6 +9738,10 @@ Coordinación Los Mitos.`
             `  Gastos propios: ${money(data.gastosPropios)}`,
             `  Margen con gastos propios: ${money(data.margenPropio)}`,
             `  Gastos compartidos imputados: ${money(data.gastosCompartidos)}`,
+            ...(businessIntelligence.sueldoPacoTotal > 0 ? [
+              `    Otros gastos compartidos: ${money(data.otrosGastosCompartidos)}`,
+              `    Sueldo de Paco: ${money(data.sueldoPacoImputado)} (${(data.horasSemanalesPaco || 0).toFixed(1)} h/sem)`
+            ] : []),
             `  Resultado tras gastos compartidos: ${money(data.resultadoTrasCompartidos)}`
           ])
         ];
@@ -15901,7 +15934,7 @@ ${startDateWarning}
                 <div className="bg-rose-50 border border-rose-200 p-6 rounded-3xl shadow-sm">
                   <div className="flex items-center gap-2 text-rose-600 mb-2"><Users className="w-5 h-5"/><h3 className="text-xs font-black uppercase tracking-widest">Coste Profesores</h3></div>
                   <p className="text-4xl font-black text-rose-900 tracking-tighter">-{businessIntelligence.costeTotalProfesores.toLocaleString('es-ES', {maximumFractionDigits:0})}€</p>
-                  <p className="text-[10px] font-bold text-rose-700/70 uppercase mt-2">Solo clases operativas · {businessIntelligence.totalHorasSemanalesOperativas.toFixed(1)} h/sem · {businessIntelligence.totalClasesHibernadas} hibernadas no computan · Paco = 0€</p>
+                  <p className="text-[10px] font-bold text-rose-700/70 uppercase mt-2">Solo clases operativas · {businessIntelligence.totalHorasSemanalesOperativas.toFixed(1)} h/sem · {businessIntelligence.totalClasesHibernadas} hibernadas no computan{businessIntelligence.sueldoPacoTotal > 0 ? ' · Sueldo de Paco en gastos fijos' : ' · Paco = 0€'}</p>
                 </div>
 
                 <div className="bg-rose-50 border border-rose-200 p-6 rounded-3xl shadow-sm">
@@ -15910,7 +15943,7 @@ ${startDateWarning}
                   {businessIntelligence.gastosPropiosTotal === undefined ? (
                     <p className="text-xs text-rose-800 mt-2">Locales y gastos compartidos</p>
                   ) : (
-                    <p className="text-xs text-rose-800 mt-2">Sedes {formatBiMoney(businessIntelligence.gastosPropiosTotal)} · Compartidos {formatBiMoney(businessIntelligence.gastosCompartidosTotal)}</p>
+                    <p className="text-xs text-rose-800 mt-2">Sedes {formatBiMoney(businessIntelligence.gastosPropiosTotal)} · Compartidos {formatBiMoney(businessIntelligence.gastosCompartidosTotal)}{businessIntelligence.sueldoPacoTotal > 0 && ` · Incluye sueldo de Paco ${formatBiMoney(businessIntelligence.sueldoPacoTotal)}`}</p>
                   )}
                 </div>
 
@@ -15945,9 +15978,14 @@ ${startDateWarning}
             {/* SUBVISTA 2: RENTABILIDAD POR SEDE */}
             {informeSubTab === 'sedes' && (
               <div className="grid admin-auto-cards gap-6 animate-in fade-in">
-                 {Boolean(businessIntelligence.gastosCompartidosSinRepartir) && (
+                 {Boolean(businessIntelligence.otrosGastosCompartidosSinRepartir ?? businessIntelligence.gastosCompartidosSinRepartir) && (
                    <p className="col-span-full rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
-                     {formatBiMoney(businessIntelligence.gastosCompartidosSinRepartir)} de gastos compartidos quedan sin repartir porque las sedes no tienen ingresos en este periodo. El resumen global los incluye.
+                     {formatBiMoney(businessIntelligence.otrosGastosCompartidosSinRepartir ?? businessIntelligence.gastosCompartidosSinRepartir)} de gastos compartidos quedan en el resumen global porque las sedes no tienen ingresos en este periodo.
+                   </p>
+                 )}
+                 {businessIntelligence.sueldoPacoSinRepartir > 0 && (
+                   <p className="col-span-full rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
+                     El sueldo de Paco ({formatBiMoney(businessIntelligence.sueldoPacoSinRepartir)}) queda en el resumen global porque no hay horas de docencia suyas en este periodo.
                    </p>
                  )}
                  {Object.entries(businessIntelligence.porSede || {}).map(([sede, dataSede]) => (
@@ -15978,6 +16016,16 @@ ${startDateWarning}
                                 <dt>Gastos compartidos imputados</dt>
                                 <dd className="font-bold">{formatBiMoney(dataSede.gastosCompartidos)}</dd>
                               </div>
+                              {businessIntelligence.sueldoPacoTotal > 0 && <>
+                                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-slate-600 text-xs">
+                                  <dt>Otros gastos compartidos · por ingresos</dt>
+                                  <dd className="font-bold">{formatBiMoney(dataSede.otrosGastosCompartidos)}</dd>
+                                </div>
+                                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-slate-600 text-xs">
+                                  <dt>Sueldo de Paco · {(dataSede.horasSemanalesPaco || 0).toFixed(1)} h/sem</dt>
+                                  <dd className="font-bold">{formatBiMoney(dataSede.sueldoPacoImputado)}</dd>
+                                </div>
+                              </>}
                               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-zinc-200 pt-3">
                                 <dt className="text-sm font-black text-slate-800">Resultado tras gastos compartidos</dt>
                                 <dd className={`text-lg font-black ${dataSede.resultadoTrasCompartidos >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{formatBiMoney(dataSede.resultadoTrasCompartidos)}</dd>
@@ -15986,7 +16034,7 @@ ${startDateWarning}
                           )}
                        </div>
                  ))}
-                 {businessIntelligence.ingresosExtras > 0 && <p className="col-span-full text-xs text-zinc-600">Los ingresos de Extras ({formatBiMoney(businessIntelligence.ingresosExtras)}) se cuentan en el resumen global. El reparto de gastos compartidos se basa en los ingresos de clases y mantenimiento de cada sede.</p>}
+                 {businessIntelligence.ingresosExtras > 0 && <p className="col-span-full text-xs text-zinc-600">Los ingresos de Extras ({formatBiMoney(businessIntelligence.ingresosExtras)}) se cuentan en el resumen global. El reparto por ingresos usa las cuotas de clases y mantenimiento de cada sede.</p>}
               </div>
             )}
 
@@ -18418,32 +18466,8 @@ ${startDateWarning}
                 </div>
               </div>
 
-              {/* Gastos Fijos */}
-              <div className="bg-white p-6 rounded-3xl border border-zinc-200 shadow-sm flex flex-col h-full">
-                <h3 className="text-sm font-black uppercase tracking-widest text-slate-800 mb-4 flex items-center gap-2"><Activity className="w-5 h-5 text-black"/> Gastos compartidos</h3>
-                <p className="text-xs text-zinc-600 mb-6">Gastos mensuales de toda la escuela, como tu sueldo, la cuota de autónomos y la gestoría general.</p>
-                
-                <div className="space-y-3 mt-auto">
-                  <div className="flex items-center justify-between bg-zinc-50 p-3 rounded-xl border border-zinc-100">
-                    <label htmlFor="shared-monthly-expenses" className="text-xs font-black uppercase tracking-widest text-slate-800">Total mensual</label>
-                    <div className="flex items-center gap-2">
-                      <input id="shared-monthly-expenses" type="number" step="0.01" value={settings.gastosFijos?.global ?? 0} onChange={e => setSettings({...settings, gastosFijos: {...settings.gastosFijos, global: e.target.value}})} className="text-sm font-black w-20 p-2 border border-zinc-200 rounded-lg outline-none focus:border-black text-right" />
-                      <span className="text-xs font-bold text-zinc-500">€</span>
-                    </div>
-                  </div>
-                  <div className="pt-3 border-t border-zinc-100">
-                    <label htmlFor="shared-expense-notes" className="text-[10px] font-black uppercase tracking-widest text-zinc-500 block mb-2">Detalle de los gastos incluidos</label>
-                    <textarea id="shared-expense-notes"
-                      value={settings.fixedCostsNotes || ''}
-                      onChange={event => setSettings({ ...settings, fixedCostsNotes: event.target.value })}
-                      placeholder="Sueldo, cuota de autónomos, gestoría general…"
-                      rows={4}
-                      className="w-full p-3 bg-zinc-50 border border-zinc-200 rounded-xl text-sm font-semibold text-slate-700 outline-none focus:border-black resize-y"
-                    />
-                    <p className="text-[10px] font-semibold text-zinc-400 mt-2">Este texto es solo informativo y no modifica el total numérico.</p>
-                  </div>
-                </div>
-              </div>
+              <AdminSharedExpenses db={db} appId={appId} allocation={sharedExpenseAllocation} legacySettings={settings}
+                loading={centerExpenses === null || !settingsLoaded} loadError={startupLoadErrors.centerExpenses || startupLoadErrors.settings} />
             </div>
 <button onClick={() => saveGlobalSettings(settings)} className="w-full bg-black hover:bg-zinc-800 text-white px-6 py-4 rounded-xl font-black uppercase text-xs tracking-widest shadow-md transition-colors flex items-center justify-center gap-2">
               <Save className="w-4 h-4"/> Guardar ajustes financieros

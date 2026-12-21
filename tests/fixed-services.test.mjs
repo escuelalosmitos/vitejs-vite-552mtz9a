@@ -7,7 +7,7 @@ import * as utils from '../src/components/fixedServicesUtils.js';
 import * as locker from '../src/components/mitolockerContractUtils.js';
 import { describeCancellation } from '../src/components/schoolWorkflowUtils.js';
 import { classRosterMovements } from '../src/components/classRosterTimeline.js';
-import { calculateBiExpenses, getSharedExpenseAllocation } from '../src/components/biExpenses.js';
+import { calculateBiExpenses, getSharedExpenseAllocation, sameCenterExpenseLines } from '../src/components/biExpenses.js';
 const sources = await Promise.all(['AdminPortal.jsx', 'StudentPortal.jsx', '../App.jsx'].map(name => readFile(`src/components/${name}`, 'utf8')));
 const asts = sources.map(source => parse(source, {ecmaVersion:'latest',sourceType:'module',range:true,ecmaFeatures:{jsx:true}}));
 function expression(index, name) {
@@ -299,6 +299,18 @@ test('BI real incorpora exclusivos a ingresos y mantiene compartidos gratuitos e
   const result=calculate({classesSnapshot:biClasses,studentsSnapshot:[profile,{...profile,id:'s2',hasMitobox:false,hasMitoverso:false,mitolockerMode:'compartido'}]});
   assert.equal(result.ingresosMitolocker,5);assert.equal(result.alumnosMitolockerCompartido,1);assert.equal(result.alumnosMitolockerExclusivo,1);
   assert.equal(result.ingresosExtras,55);assert.equal(result.totalIngresos,55);assert.equal(result.beneficioNeto,55);
+});
+
+test('el guardado de gastos reconoce los mismos datos aunque Firestore cambie el orden de los campos', () => {
+  const baseline = [{ id: 'alquiler', name: 'Alquiler', amount: 80.25 }];
+  const saved = [{ amount: 80.25, name: 'Alquiler', id: 'alquiler' }];
+  assert.notEqual(JSON.stringify(saved), JSON.stringify(baseline));
+  assert.equal(sameCenterExpenseLines(saved, baseline), true);
+  assert.equal(sameCenterExpenseLines([{ ...saved[0], amount: 81 }], baseline), false);
+  assert.equal(sameCenterExpenseLines([{ ...saved[0], name: 'Local' }], baseline), false);
+  assert.equal(sameCenterExpenseLines([], baseline), false);
+  assert.equal(sameCenterExpenseLines([], null), false);
+  assert.equal(sameCenterExpenseLines(null, null), true);
 });
 
 test('el BI descuenta cada gasto una sola vez y cambia el reparto con los ingresos proyectados', () => {

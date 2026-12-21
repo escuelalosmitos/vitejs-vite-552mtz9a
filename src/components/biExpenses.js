@@ -17,6 +17,15 @@ export function getExpenseLinesTotal(lines) {
   return lines.reduce((total, line) => total + toCents(line.amount), 0) / 100;
 }
 
+export function sameCenterExpenseLines(saved, baseline) {
+  if (saved === baseline) return true;
+  if (!Array.isArray(saved) || !Array.isArray(baseline) || saved.length !== baseline.length) return false;
+  return saved.every((line, index) => {
+    const previous = baseline[index];
+    return line?.id === previous?.id && line?.name === previous?.name && line?.amount === previous?.amount;
+  });
+}
+
 export function getSharedExpenseAllocation(saved, legacySettings = {}) {
   return {
     otherMonthlyAmount: toCents(saved?.otherMonthlyAmount ?? legacySettings.gastosFijos?.global) / 100,

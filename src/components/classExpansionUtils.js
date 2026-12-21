@@ -1,4 +1,4 @@
-import { getPublicEnrollmentClasses } from './publicEnrollmentUtils.js';
+import { getPublicEnrollmentClasses, skipClosedPublicStartDates } from './publicEnrollmentUtils.js';
 
 // Same stable identity as the public publisher; never match by instrument/time alone.
 export const buildPublicClassSelectionId = (value = '') => {
@@ -88,6 +88,47 @@ export const getExpansionStartDate = (clase = {}, today = '') => {
   date.setUTCDate(date.getUTCDate() + (day - date.getUTCDay() + 7) % 7);
   return date.toISOString().slice(0, 10);
 };
+
+export const isExecutedPublicCancellation = (gestion = {}) => gestion.type === 'baja'
+  && gestion.status === 'completado' && gestion.executionMode === 'scheduled'
+  && gestion.workflowStatus !== 'consolidado' && !gestion.consolidatedAt
+  && Boolean(gestion.tadosiDone || gestion.tadosiDoneAt);
+
+export function getUpcomingPublicAvailability(clase, { today, endOfNextMonth, closedDates,
+  studentFor, isActiveSeat, cancellations }) {
+  const capacity = Number(clase.capacity);
+  if (!Number.isInteger(capacity) || capacity < 2 || clase.autoAdvanceStartDate === true
+    || (isExpansionDate(clase.startDate) && clase.startDate > today)) return null;
+
+  const committed = (clase.students || []).filter(entry => isPublicExpansionSeat(entry, studentFor(entry), today));
+  if (!committed.some(entry => isActiveSeat(entry, studentFor(entry), today))) return null;
+
+  const releases = [];
+  for (const entry of committed) {
+    if (!['baja_total', 'baja_parcial'].includes(entry.scheduledEndReason)) continue;
+    const cancellation = cancellations.get(entry.scheduledGestionId);
+    const effectiveDate = cancellation?.scheduledEffectiveDate || cancellation?.bajaEffectiveDate;
+    const endDate = entry.classEndDate || entry.scheduledEndDate;
+    if (!isExecutedPublicCancellation(cancellation || {}) || cancellation.studentId !== entry.id
+      || !isExpansionDate(endDate) || !isExpansionDate(effectiveDate) || effectiveDate <= today
+      || effectiveDate > endOfNextMonth
+      || Date.parse(effectiveDate) - Date.parse(endDate) !== 86400000) continue;
+    const nextSession = skipClosedPublicStartDates(getExpansionStartDate(clase, effectiveDate), closedDates);
+    if (nextSession && nextSession <= endOfNextMonth) releases.push({ date: nextSession, id: entry.scheduledGestionId });
+  }
+  releases.sort((a, b) => a.date.localeCompare(b.date));
+  const freeNow = Math.max(0, capacity - committed.length);
+  const firstAvailable = releases.find(({ date }, index) => {
+    const lastOnDate = releases[index + 1]?.date !== date;
+    return lastOnDate && capacity - committed.length + index + 1 > freeNow;
+  });
+  if (!firstAvailable) return null;
+  const confirmed = releases.filter(release => release.date <= firstAvailable.date);
+  return {
+    publicData: { from: firstAvailable.date, plazas: capacity - committed.length + confirmed.length - freeNow },
+    cancellationIds: [...new Set(confirmed.map(item => item.id))]
+  };
+}
 
 export const getExpansionDateError = (clase = {}, date = '', today = '') => {
   if (!isExpansionDate(date)) return 'Indica una fecha válida con formato AAAA-MM-DD.';

@@ -31,7 +31,7 @@ import EnrollmentPromotionsAdmin from './EnrollmentPromotionsAdmin.jsx';
 import { enrollmentPromotions } from './enrollmentPromotions.js';
 import { getGymusikInstruments } from './gymusikUtils.js';
 import { compareClassOptions, describeCancellation, formatSchoolTimestamp, getProfitabilityFollowups, getRoomCollisionDate } from './schoolWorkflowUtils.js';
-import { getPublicFormStartDate } from './publicEnrollmentUtils.js';
+import { getPublicEnrollmentClasses, getPublicFormStartDate } from './publicEnrollmentUtils.js';
 import AdminStudentFollowupEditor, { isEditableStudentFollowup } from './AdminStudentFollowupEditor.jsx';
 import AdminStudentLearningFollowup from './AdminStudentLearningFollowup.jsx';
 import AdminStudentContactPhone, { StudentContactPhoneField } from './AdminStudentContactPhone.jsx';
@@ -41,7 +41,7 @@ import AdminContactSyncButton from './AdminContactSyncButton.jsx';
 import AdminCenterExpenses from './AdminCenterExpenses.jsx';
 import { calculateBiExpenses, formatBiMoney, getCenterExpenseLines, getExpenseLinesTotal } from './biExpenses.js';
 import ResponsiveAdminDetail from './ResponsiveAdminDetail.jsx';
-import { getExpansionStartDate, getExpansionDateError, buildPublicClassSelectionId, getPublishedExpansionClass, isPublicExpansionSeat, isExpansionDate } from './classExpansionUtils.js';
+import { getExpansionStartDate, getExpansionDateError, buildPublicClassSelectionId, getPublishedExpansionClass, isPublicExpansionSeat, isExpansionDate, getUpcomingPublicAvailability, isExecutedPublicCancellation } from './classExpansionUtils.js';
 import { formatLocatorTurn, locatorClassSignature, locatorStudentPlanningData, buildLocatorEmailPayload } from './locatorEmailUtils.js';
 import VacationChallengeResults from './VacationChallengeResults.jsx';
 import { normalizeMusicOrder } from './musicChallengeCatalog.js';
@@ -59,7 +59,7 @@ const BI_WEEKS_PER_MONTH = 4.333;
 const MAINTENANCE_MONTHLY_FEE = 15;
 const STUDENT_PORTAL_URL = "alumnos.escuelalosmitos.com";
 const SUPPORT_EMAIL = "soporte@escuelalosmitos.com";
-const PUBLIC_AVAILABILITY_SCHEMA_VERSION = 5;
+const PUBLIC_AVAILABILITY_SCHEMA_VERSION = 6;
 
 const normalizeTicketSubject = (value = '') => String(value || '').trim();
 const isFlexibleRecoveryTicket = (ticket = {}) => {
@@ -3999,8 +3999,11 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
     const studentById = new Map(students.map(student => [String(student.id || ''), student]));
     const sourcePaths = new Map();
     const sourceCenters = new Map();
+    const upcomingGuards = new Map();
+    const cancellations = new Map(gestiones.filter(isExecutedPublicCancellation).map(gestion => [gestion.id, gestion]));
+    const studentFor = (entry = {}) => studentById.get(String(entry.id || entry.studentId || '')) || {};
     const isPublicCommittedSeat = (entry = {}, availabilityDate = '') => isPublicExpansionSeat(
-      entry, studentById.get(String(entry.id || entry.studentId || '')) || {}, availabilityDate
+      entry, studentFor(entry), availabilityDate
     );
 
     const classes = recurringClassesOnly
@@ -4016,20 +4019,27 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
         const storedStartDate = normalizeGestionDateString(clase.startDate || '');
         const autoAdvanceStartDate = clase.autoAdvanceStartDate === true;
         const center = findCenterByValue(centers, clase.centerId || clase.sede);
-        const closedStartDates = storedStartDate ? [...new Set([...(settings.festivos || []), ...(settings.vacaciones || []), ...(center?.holidays || [])])]
-          .filter(date => date >= todayStr && getDateDayIndex(date) === dayNum).sort() : [];
+        const closedDates = [...new Set([...(settings.festivos || []), ...(settings.vacaciones || []), ...(center?.holidays || [])])]
+          .filter(date => date >= todayStr && getDateDayIndex(date) === dayNum).sort();
+        const closedStartDates = storedStartDate ? closedDates : [];
         const publicStartDate = getPublicFormStartDate(storedStartDate, dayNum, autoAdvanceStartDate, todayStr, closedStartDates);
         const availabilityDate = publicStartDate && publicStartDate > todayStr ? publicStartDate : todayStr;
         const occupiedSeats = (clase.students || []).filter(studentEntry => (
           isPublicCommittedSeat(studentEntry, availabilityDate)
         )).length;
         const availableSeats = Math.max(maxCap - occupiedSeats, 0);
+        const getUpcoming = (currentClass, currentCancellations) => getUpcomingPublicAvailability(currentClass, {
+          today: todayStr, endOfNextMonth: nextMonthEndStr, closedDates, studentFor,
+          isActiveSeat: isStudentClassActiveOnDate, cancellations: currentCancellations
+        });
+        const upcoming = clase.refPath && cancellations.size > 0 ? getUpcoming(clase, cancellations) : null;
 
-        if (!selectionId || !maxCap || !instrument || !timeStr || !Number.isInteger(dayNum) || dayNum < 0 || dayNum > 6 || availableSeats <= 0) {
+        if (!selectionId || !maxCap || !instrument || !timeStr || !Number.isInteger(dayNum) || dayNum < 0 || dayNum > 6 || (availableSeats <= 0 && !upcoming)) {
           return null;
         }
         if (clase.refPath) sourcePaths.set(selectionId, clase.refPath);
         sourceCenters.set(selectionId, clase.centerId || clase.sede);
+        if (upcoming) upcomingGuards.set(selectionId, { cancellationIds: upcoming.cancellationIds, getUpcoming });
 
         return {
           selectionId,
@@ -4040,6 +4050,7 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
           timeStr,
           maxCap,
           plazas: availableSeats,
+          ...(upcoming ? { upcomingAvailability: upcoming.publicData } : {}),
           url: String(clase.tadosiUrl || '').trim(),
           precio: String(clase.price || '').trim(),
           detalles: String(clase.publicDetails || '').trim(),
@@ -4072,9 +4083,10 @@ export default function AdminPortal({ user, logout, db, storage, appId, switchTo
       campaigns,
       sourcePaths,
       sourceCenters,
+      upcomingGuards,
       signature: buildPublicAvailabilitySignature([classes, campaigns])
     };
-  }, [recurringClassesOnly, students, todayStr, settings.enrollmentPromotions, settings.festivos, settings.vacaciones, centers]);
+  }, [recurringClassesOnly, students, gestiones, todayStr, nextMonthEndStr, settings.enrollmentPromotions, settings.festivos, settings.vacaciones, centers]);
 
   // Proyecciones privadas para el Área del Alumno. Contienen únicamente los
   // campos que esa interfaz necesita y nunca incluyen alumnos de otras clases,
@@ -18550,7 +18562,7 @@ ${startDateWarning}
                 </div>
               )}
             </div></section>
-{settingsCategory === 'promociones' && <EnrollmentPromotionsAdmin campaigns={settings.enrollmentPromotions} classes={publicAvailabilityPublication.classes} groupSizes={recurringClassesOnly.map(item => parseInt(item.capacity, 10)).filter(value => value > 0)} centers={centers} instruments={settings.instrumentos || INSTRUMENTOS} onSave={async campaigns => { await setDoc(doc(db, 'artifacts', appId, 'settings', 'global'), { enrollmentPromotions: campaigns }, { merge: true }); setSettings(previous => ({ ...previous, enrollmentPromotions: campaigns })); }}/>}
+{settingsCategory === 'promociones' && <EnrollmentPromotionsAdmin campaigns={settings.enrollmentPromotions} classes={getPublicEnrollmentClasses(publicAvailabilityPublication, todayStr, { includeUpcoming: true })} groupSizes={recurringClassesOnly.map(item => parseInt(item.capacity, 10)).filter(value => value > 0)} centers={centers} instruments={settings.instrumentos || INSTRUMENTOS} onSave={async campaigns => { await setDoc(doc(db, 'artifacts', appId, 'settings', 'global'), { enrollmentPromotions: campaigns }, { merge: true }); setSettings(previous => ({ ...previous, enrollmentPromotions: campaigns })); }}/>}
 {settingsCategory === 'retos-musicales' && <React.Suspense fallback={<p className="p-6">Cargando retos musicales…</p>}><VacationChallengesAdmin db={db} appId={appId} settings={settings} onSaved={order => setSettings(previous => ({ ...previous, musicChallengeOrder: order }))}/></React.Suspense>}
 <section hidden={settingsCategory !== 'calendario'} aria-label="Calendario"><div className="bg-white p-6 rounded-3xl border border-zinc-200 shadow-sm mt-8">
               <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

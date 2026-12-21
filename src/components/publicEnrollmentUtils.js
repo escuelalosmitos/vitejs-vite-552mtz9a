@@ -32,15 +32,27 @@ export const getPublicFormStartDate = (startDate, dayNum, autoAdvanceStartDate, 
   }
   return skipClosedPublicStartDates(result, closedDates);
 };
-export const getPublicEnrollmentClasses = (payload, today = publicFormToday()) => (Array.isArray(payload?.classes) ? payload.classes : []).map((item, index) => {
+export const getPublicUpcomingAvailability = (item, dayNum) => {
+  const { from, plazas } = item.upcomingAvailability || {};
+  if (item.autoAdvanceStartDate === true || !/^\d{4}-\d{2}-\d{2}$/.test(String(from || ''))
+    || !Number.isInteger(plazas) || plazas < 1 || plazas + Math.max(0, Number(item.plazas) || 0) > Number(item.maxCap)) return null;
+  const date = new Date(`${from}T12:00:00Z`);
+  return date.getUTCDay() === dayNum && date.toISOString().slice(0, 10) === from ? { from, plazas } : null;
+};
+
+export const getPublicEnrollmentClasses = (payload, today = publicFormToday(), { includeUpcoming = false } = {}) => (Array.isArray(payload?.classes) ? payload.classes : []).map((item, index) => {
   const dayNum = Number(item.dayNum), autoAdvanceStartDate = item.autoAdvanceStartDate === true;
+  const upcoming = includeUpcoming ? getPublicUpcomingAvailability(item, dayNum) : null;
+  const plazas = Number(item.plazas) || 0;
+  const availableFrom = plazas <= 0 && upcoming?.from > today ? upcoming.from : '';
   return {
     selectionId: String(item.selectionId || '').trim() || `legacy-${index}`,
     escuela: String(item.escuela || '').trim(), instrumento: String(item.instrumento || '').trim(),
     horario: String(item.horario || '').trim(), dayNum, timeStr: String(item.timeStr || '').trim(),
-    maxCap: Number(item.maxCap) || 0, plazas: Number(item.plazas) || 0,
+    maxCap: Number(item.maxCap) || 0, plazas: plazas || upcoming?.plazas || 0,
+    ...(upcoming ? { upcomingAvailability: upcoming, availableFrom } : {}),
     url: String(item.url || '').trim(), precio: String(item.precio || '').trim(), detalles: String(item.detalles || '').trim(),
-    inicio: getPublicFormStartDate(item.inicio, dayNum, autoAdvanceStartDate, today, item.closedStartDates), autoAdvanceStartDate,
+    inicio: availableFrom || getPublicFormStartDate(item.inicio, dayNum, autoAdvanceStartDate, today, item.closedStartDates), autoAdvanceStartDate,
     allowPrivateOpening: item.allowPrivateOpening === true,
     privateOpeningUrl: String(item.privateOpeningUrl || '').trim(),
     privateOpeningPrice: String(item.privateOpeningPrice || '120 €/mes').trim(),
